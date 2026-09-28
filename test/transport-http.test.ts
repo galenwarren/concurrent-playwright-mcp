@@ -26,6 +26,9 @@ class FakeBrowser {
   isConnected(): boolean {
     return true;
   }
+  contexts(): unknown[] {
+    return [];
+  }
   async newContext(): Promise<BrowserContext> {
     return new FakeContext() as unknown as BrowserContext;
   }

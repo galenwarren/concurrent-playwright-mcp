@@ -1,4 +1,4 @@
-import type { Browser } from "playwright";
+import type { Browser, BrowserContext } from "playwright";
 
 /**
  * Launches and returns a browser. Injected into {@link BrowserProvider} so the
@@ -16,6 +16,14 @@ export type BrowserLauncher = () => Promise<Browser>;
 export class BrowserProvider {
   readonly #launch: BrowserLauncher;
   #browser: Browser | null = null;
+  /**
+   * The browser's persistent default context, recorded when it's launched: a
+   * browser connected to over CDP starts with exactly one (its profile), a
+   * launched one with none. Recorded up front because later, `contexts()` also
+   * lists contexts created with `newContext()`, and nothing in Playwright's
+   * public API tells them apart.
+   */
+  #defaultContext: BrowserContext | null = null;
   #launchInFlight: Promise<Browser> | null = null;
 
   constructor(launch: BrowserLauncher) {
@@ -29,7 +37,12 @@ export class BrowserProvider {
     }
     // Memoize an in-flight launch so concurrent callers share one browser.
     if (this.#launchInFlight === null) {
-      this.#launchInFlight = this.#launch();
+      // Record the default context as part of the launch itself, so it's set
+      // before any caller (concurrent ones included) can create a context.
+      this.#launchInFlight = this.#launch().then((browser) => {
+        this.#defaultContext = browser.contexts()[0] ?? null;
+        return browser;
+      });
       try {
         this.#browser = await this.#launchInFlight;
       } finally {
@@ -38,6 +51,16 @@ export class BrowserProvider {
       return this.#browser;
     }
     return this.#launchInFlight;
+  }
+
+  /**
+   * The shared browser's persistent default context (acquiring the browser if
+   * needed), or null if it has none, i.e. it was launched rather than connected
+   * to over CDP.
+   */
+  async defaultContext(): Promise<BrowserContext | null> {
+    await this.acquire();
+    return this.#defaultContext;
   }
 
   /** Close the shared browser if one is open. Safe to call more than once. */
@@ -54,6 +77,7 @@ export class BrowserProvider {
     }
     const browser = this.#browser;
     this.#browser = null;
+    this.#defaultContext = null;
     if (browser !== null) {
       await browser.close();
     }

@@ -62,14 +62,16 @@ src/
   policy/path-policy.ts  pure filesystem path confinement
   errors.ts              error taxonomy: SessionError base + codes
   browser-provider.ts    shared lazy/memoized Browser (a port)
-  session-manager.ts     isolated sessions over a BrowserProvider (domain core)
-  session.ts             one isolated context: ref actions, capture, storage state
+  session-manager.ts     isolated + persistent sessions over a BrowserProvider (domain core)
+  session.ts             one session: its own pages, ref actions, capture, storage state
+  window-opener.ts       open a page in a new window of a context (CDP Target.createTarget)
   playwright-launcher.ts production BrowserLauncher
   index.ts               public library barrel
 test/
   session-manager.test.ts  unit (fake browser) — lifecycle/eviction/bounds
   browser-provider.test.ts unit (fake browser) — lazy/memoize/relaunch
-  session.test.ts          unit (fake context/page) — capture, tabs, dialogs
+  session.test.ts          unit (fake context/page) — capture, tabs, dialogs, page ownership
+  window-opener.test.ts    unit (fake CDP) — new-window page matching, timeout cleanup
   server.test.ts           in-memory MCP round-trip — wiring + error mapping + policy
   transport-http.test.ts   HTTP round-trip + per-client isolation (no Chromium)
   start.test.ts            output dir creation + close() tears down transport and browser

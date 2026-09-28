@@ -1,4 +1,4 @@
-import type { BrowserContextOptions } from "playwright";
+import type { Browser, BrowserContextOptions } from "playwright";
 import type { BrowserProvider } from "./browser-provider";
 import {
   BrowserSession,
@@ -6,17 +6,44 @@ import {
   DEFAULT_MAX_CAPTURE_ENTRIES,
   DEFAULT_MAX_TABS,
 } from "./session";
-import { DuplicateSessionError, SessionLimitError, SessionNotFoundError } from "./errors";
+import {
+  DuplicateSessionError,
+  PersistentContextUnavailableError,
+  SessionLimitError,
+  SessionNotFoundError,
+} from "./errors";
+import { openWindowPage } from "./window-opener";
 
 export interface Viewport {
   width: number;
   height: number;
 }
 
-export interface CreateSessionOptions {
+/**
+ * How to create a session: isolated (the default), in a fresh context of its
+ * own, or persistent, in the browser's persistent default context. Viewport and
+ * storage-state seeding are context options, so they only apply to isolated
+ * sessions: a persistent session's state is the browser profile, and its pages
+ * keep their real window size.
+ */
+export type CreateSessionOptions = IsolatedSessionOptions | PersistentSessionOptions;
+
+export interface IsolatedSessionOptions {
+  persistent?: false;
   viewport?: Viewport;
   /** Path to a Playwright storageState JSON to seed cookies/localStorage from. */
   storageStatePath?: string;
+}
+
+/**
+ * A session in the browser's persistent default context (the profile of a
+ * browser connected to over CDP). Persistent sessions share its cookies and
+ * storage — with each other and with anyone using the browser directly — and
+ * whatever they change persists in the profile. Each of their pages opens in its
+ * own window, so none is ever a hidden background tab.
+ */
+export interface PersistentSessionOptions {
+  persistent: true;
 }
 
 export interface SessionManagerOptions {
@@ -109,8 +136,10 @@ export class SessionManager {
   }
 
   /**
-   * Create a new isolated session. Throws {@link DuplicateSessionError} if the
-   * id is in use, or {@link SessionLimitError} if the cap is reached.
+   * Create a new session, isolated unless `options.persistent` is set. Throws
+   * {@link DuplicateSessionError} if the id is in use, {@link SessionLimitError}
+   * if the cap is reached, or {@link PersistentContextUnavailableError} if a
+   * persistent session is requested of a browser that has no default context.
    */
   async createSession(
     sessionId: string,
@@ -123,6 +152,19 @@ export class SessionManager {
       throw new SessionLimitError(this.#maxSessions);
     }
     const browser = await this.#provider.acquire();
+    const session =
+      options.persistent === true
+        ? await this.#persistentSession(browser)
+        : await this.#isolatedSession(browser, options);
+    this.#sessions.set(sessionId, { session, lastUsed: this.#now() });
+    return session;
+  }
+
+  /** A session in a fresh context of its own, closed along with the session. */
+  async #isolatedSession(
+    browser: Browser,
+    options: IsolatedSessionOptions,
+  ): Promise<BrowserSession> {
     const contextOptions: BrowserContextOptions = {
       viewport: options.viewport ?? this.#defaultViewport,
     };
@@ -130,13 +172,31 @@ export class SessionManager {
       contextOptions.storageState = options.storageStatePath;
     }
     const context = await browser.newContext(contextOptions);
-    const session = new BrowserSession(context, {
+    return new BrowserSession(context, this.#sessionOptions());
+  }
+
+  /**
+   * A session in the browser's persistent default context, which it shares and
+   * so never closes; each of its pages opens in a window of its own.
+   */
+  async #persistentSession(browser: Browser): Promise<BrowserSession> {
+    const context = await this.#provider.defaultContext();
+    if (context === null) {
+      throw new PersistentContextUnavailableError();
+    }
+    return new BrowserSession(context, {
+      ...this.#sessionOptions(),
+      ownsContext: false,
+      openPage: () => openWindowPage(browser, context),
+    });
+  }
+
+  #sessionOptions(): { maxTabs: number; maxCaptureEntries: number; actionTimeoutMs: number } {
+    return {
       maxTabs: this.#maxTabs,
       maxCaptureEntries: this.#maxCaptureEntries,
       actionTimeoutMs: this.#actionTimeoutMs,
-    });
-    this.#sessions.set(sessionId, { session, lastUsed: this.#now() });
-    return session;
+    };
   }
 
   /**

@@ -43,6 +43,17 @@ export interface CdpTargetInfo {
   subtype?: string;
 }
 
+/** A page's CDP target info, via a short-lived CDP session on it. */
+export async function pageTargetInfo(context: BrowserContext, page: Page): Promise<CdpTargetInfo> {
+  const cdpSession = await context.newCDPSession(page);
+  try {
+    const { targetInfo } = await cdpSession.send("Target.getTargetInfo");
+    return targetInfo;
+  } finally {
+    await cdpSession.detach();
+  }
+}
+
 /** States a selector can be waited for, mirroring Playwright's own set. */
 export type WaitForState = "attached" | "detached" | "visible" | "hidden";
 
@@ -68,6 +79,17 @@ export interface BrowserSessionOptions {
   maxCaptureEntries?: number;
   /** Per-action timeout (ms) for element interactions. */
   actionTimeoutMs?: number;
+  /**
+   * Opens a new page for this session. Defaults to `context.newPage()`. A session
+   * sharing a context it doesn't own supplies its own (e.g. one window per page).
+   */
+  openPage?: () => Promise<Page>;
+  /**
+   * Whether the session owns its context, so closing the session closes it.
+   * Default true. False for a shared context: closing then closes only the
+   * session's own pages.
+   */
+  ownsContext?: boolean;
 }
 
 /** Defaults for a session; the single source of truth, re-exported by the manager. */
@@ -82,22 +104,32 @@ interface DialogDecision {
 }
 
 /**
- * One isolated browser session: a single Playwright {@link BrowserContext}
- * plus the active page and the console/network captured against it.
+ * One browser session: a Playwright {@link BrowserContext}, the pages the
+ * session owns in it, the active page, and the console/network captured
+ * against those pages.
  *
  * Elements are targeted by `ref` ids from {@link snapshot} (the accessibility
  * tree), resolved through Playwright's `aria-ref=` engine — the same model the
  * official Playwright MCP uses, more reliable than raw CSS for agents.
  *
- * The session owns no cross-session state, which is what makes the isolation
- * guarantee in {@link import("./session-manager").SessionManager} hold: two
- * sessions never share a context, cookies, storage, or capture buffers.
+ * The session only ever looks at pages it owns — the ones it opened, plus
+ * popups they opened — never at `context.pages()`. Usually it also owns the
+ * context, which is what makes the isolation guarantee in
+ * {@link import("./session-manager").SessionManager} hold: two such sessions
+ * never share a context, cookies, storage, or capture buffers. Sessions can
+ * instead share a context they don't own (`ownsContext: false`, e.g. the
+ * browser's persistent default context): they then share its cookies and
+ * storage, but still see only their own pages, tabs, and capture.
  *
  * Methods return typed data, not transport-shaped payloads. Formatting results
  * for a specific transport (e.g. MCP text content) is the caller's job.
  */
 export class BrowserSession {
   readonly #context: BrowserContext;
+  readonly #openPage: () => Promise<Page>;
+  readonly #ownsContext: boolean;
+  /** Pages this session owns, in the order it acquired them (closed ones pruned lazily). */
+  #pages: Page[] = [];
   readonly #maxTabs: number;
   readonly #maxCaptureEntries: number;
   readonly #actionTimeoutMs: number;
@@ -111,14 +143,11 @@ export class BrowserSession {
 
   constructor(context: BrowserContext, options: BrowserSessionOptions = {}) {
     this.#context = context;
+    this.#openPage = options.openPage ?? (() => context.newPage());
+    this.#ownsContext = options.ownsContext ?? true;
     this.#maxTabs = options.maxTabs ?? DEFAULT_MAX_TABS;
     this.#maxCaptureEntries = options.maxCaptureEntries ?? DEFAULT_MAX_CAPTURE_ENTRIES;
     this.#actionTimeoutMs = options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
-    // Wire capture for every page the context ever owns — new tabs, popups
-    // (window.open / target=_blank), and the lazily-created first page alike.
-    this.#context.on("page", (page) => {
-      this.#attachCapture(page);
-    });
   }
 
   /**
@@ -130,12 +159,32 @@ export class BrowserSession {
     if (this.#activePage !== null && !this.#activePage.isClosed()) {
       return this.#activePage;
     }
-    const page = await this.#context.newPage();
-    // The "page" event usually wires this already; the explicit call makes it
-    // deterministic regardless of event ordering (idempotent via #wired).
-    this.#attachCapture(page);
+    const page = await this.#openPage();
+    this.#track(page);
     this.#activePage = page;
     return page;
+  }
+
+  /**
+   * Take ownership of a page: capture its console/network/dialogs, and follow
+   * the popups it opens (window.open / target=_blank), which are owned too.
+   * Idempotent.
+   */
+  #track(page: Page): void {
+    if (this.#pages.includes(page)) {
+      return;
+    }
+    this.#pages.push(page);
+    this.#attachCapture(page);
+    page.on("popup", (popup) => {
+      this.#track(popup);
+    });
+  }
+
+  /** The session's open pages, pruning any that have closed. */
+  #livePages(): Page[] {
+    this.#pages = this.#pages.filter((p) => !p.isClosed());
+    return this.#pages;
   }
 
   #attachCapture(page: Page): void {
@@ -299,13 +348,7 @@ export class BrowserSession {
    * build a debugging URL) without guessing from page title/URL.
    */
   async cdpTargetInfo(): Promise<CdpTargetInfo> {
-    const cdpSession = await this.#context.newCDPSession(await this.page());
-    try {
-      const { targetInfo } = await cdpSession.send("Target.getTargetInfo");
-      return targetInfo;
-    } finally {
-      await cdpSession.detach();
-    }
+    return pageTargetInfo(this.#context, await this.page());
   }
 
   /** Write this session's cookies + localStorage to a Playwright storageState file. */
@@ -324,9 +367,9 @@ export class BrowserSession {
     this.#nextDialog = promptText === undefined ? { accept } : { accept, promptText };
   }
 
-  /** List the tabs (pages) currently open in this session's context. */
+  /** List the tabs (pages) this session has open. */
   async listTabs(): Promise<TabInfo[]> {
-    const pages = this.#context.pages();
+    const pages = this.#livePages();
     return Promise.all(
       pages.map(async (p, index) => ({
         index,
@@ -338,11 +381,11 @@ export class BrowserSession {
 
   /** Open a new tab and return its index. Throws past the per-session tab cap. */
   async newTab(): Promise<number> {
-    if (this.#context.pages().length >= this.#maxTabs) {
+    if (this.#livePages().length >= this.#maxTabs) {
       throw new TabLimitError(this.#maxTabs);
     }
-    await this.#context.newPage();
-    return this.#context.pages().length - 1;
+    this.#track(await this.#openPage());
+    return this.#livePages().length - 1;
   }
 
   async closeTab(index: number): Promise<void> {
@@ -358,7 +401,7 @@ export class BrowserSession {
   }
 
   #tabAt(index: number): Page {
-    const pages = this.#context.pages();
+    const pages = this.#livePages();
     const page = pages[index];
     if (page === undefined) {
       throw new TabOutOfRangeError(index, pages.length);
@@ -366,8 +409,15 @@ export class BrowserSession {
     return page;
   }
 
-  /** Close the underlying context and release its resources. */
+  /**
+   * Release the session: close its context if it owns it, otherwise close just
+   * its own pages, leaving the shared context and everyone else's pages open.
+   */
   async close(): Promise<void> {
-    await this.#context.close();
+    if (this.#ownsContext) {
+      await this.#context.close();
+      return;
+    }
+    await Promise.all(this.#livePages().map((p) => p.close()));
   }
 }

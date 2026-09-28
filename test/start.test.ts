@@ -14,6 +14,9 @@ class FakeBrowser {
   isConnected(): boolean {
     return !this.closed;
   }
+  contexts(): unknown[] {
+    return [];
+  }
   async close(): Promise<void> {
     this.closed = true;
   }

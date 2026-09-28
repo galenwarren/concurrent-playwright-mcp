@@ -107,6 +107,32 @@ describe("createServer wiring", () => {
     expect(firstText(sized)).toContain("375x812");
   });
 
+  it("creates a persistent session when asked, and says so", async () => {
+    const { client, manager } = await connect();
+    const result = await callTool(client, "browser_create_session", {
+      sessionId: "p",
+      persistent: true,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(manager.created).toEqual([{ persistent: true }]);
+    expect(firstText(result)).toContain("persistent");
+  });
+
+  it.each([
+    ["a viewport", { viewport: { width: 375, height: 812 } }],
+    ["a storageStatePath", { storageStatePath: "state.json" }],
+  ])("rejects a persistent session with %s, creating nothing", async (_what, extra) => {
+    const { client, manager } = await connect();
+    const result = await callTool(client, "browser_create_session", {
+      sessionId: "p",
+      persistent: true,
+      ...extra,
+    });
+    expect(result.isError).toBe(true);
+    expect(firstText(result)).toContain("INVALID_ARGUMENT");
+    expect(manager.created).toEqual([]);
+  });
+
   it("serializes a void evaluate result as 'undefined' (not an invalid block)", async () => {
     const { client } = await connect();
     await callTool(client, "browser_create_session", { sessionId: "a" });

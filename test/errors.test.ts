@@ -5,6 +5,7 @@ import {
   InvalidArgumentError,
   NavigationBlockedError,
   PathNotAllowedError,
+  PersistentContextUnavailableError,
   SessionError,
   SessionLimitError,
   SessionNotFoundError,
@@ -24,6 +25,11 @@ describe("error taxonomy", () => {
       [new ElementRefError("e9", "Submit"), "ELEMENT_REF_INVALID", "ElementRefError"],
       [new NavigationBlockedError("u", "why"), "NAVIGATION_BLOCKED", "NavigationBlockedError"],
       [new PathNotAllowedError("p", "/base"), "PATH_NOT_ALLOWED", "PathNotAllowedError"],
+      [
+        new PersistentContextUnavailableError(),
+        "PERSISTENT_CONTEXT_UNAVAILABLE",
+        "PersistentContextUnavailableError",
+      ],
     ] as const;
 
     for (const [error, code, name] of cases) {

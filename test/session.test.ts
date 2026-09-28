@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { BrowserSession } from "../src/session";
 import { ElementRefError, TabLimitError, TabOutOfRangeError } from "../src/errors";
 
@@ -89,6 +89,7 @@ class FakeContext {
   readonly pagesList: FakePage[] = [];
   readonly #pageListeners: ((page: FakePage) => void)[] = [];
   lastCDPSession: FakeCDPSession | null = null;
+  closed = false;
 
   on(event: string, handler: (page: FakePage) => void): void {
     if (event === "page") {
@@ -115,7 +116,7 @@ class FakeContext {
   }
 
   async close(): Promise<void> {
-    /* no-op */
+    this.closed = true;
   }
 }
 
@@ -198,6 +199,100 @@ describe("BrowserSession tabs", () => {
     const { session } = makeSession();
     await session.page();
     await expect(session.closeTab(5)).rejects.toBeInstanceOf(TabOutOfRangeError);
+  });
+});
+
+describe("BrowserSession page ownership", () => {
+  it("tracks popups opened by its pages as tabs, with capture attached", async () => {
+    const { session } = makeSession();
+    const opener = (await session.page()) as unknown as FakePage;
+    const popup = new FakePage();
+    opener.emit("popup", popup);
+
+    expect(await session.listTabs()).toHaveLength(2);
+    popup.emit("console", consoleMsg("log", "from popup"));
+    expect(session.consoleMessages(false).map((m) => m.text)).toContain("from popup");
+  });
+
+  it("drops closed pages from its tabs", async () => {
+    const { session } = makeSession();
+    await session.newTab();
+    await session.newTab();
+    await session.closeTab(0);
+    expect(await session.listTabs()).toHaveLength(1);
+  });
+
+  it("closes its own context when it owns it (the default)", async () => {
+    const { session, context } = makeSession();
+    await session.page();
+    await session.close();
+    expect(context.closed).toBe(true);
+  });
+});
+
+/**
+ * A session sharing a context it doesn't own (e.g. the browser's persistent
+ * default context), which other sessions and pre-existing pages also live in.
+ */
+function makeSharedSession(options?: { maxTabs?: number }): {
+  session: BrowserSession;
+  context: FakeContext;
+  opened: FakePage[];
+  foreign: FakePage;
+} {
+  const context = new FakeContext();
+  const foreign = new FakePage();
+  context.pagesList.push(foreign);
+  const opened: FakePage[] = [];
+  const session = new BrowserSession(context as unknown as BrowserContext, {
+    ...options,
+    ownsContext: false,
+    openPage: async () => {
+      const page = new FakePage();
+      context.pagesList.push(page);
+      opened.push(page);
+      return page as unknown as Page;
+    },
+  });
+  return { session, context, opened, foreign };
+}
+
+describe("BrowserSession in a shared context", () => {
+  it("opens its pages with the injected opener, not context.newPage", async () => {
+    const { session, opened } = makeSharedSession();
+    const first = await session.page();
+    await session.newTab();
+    expect(opened).toHaveLength(2);
+    expect(first).toBe(opened[0]);
+  });
+
+  it("lists, counts, and indexes only its own pages", async () => {
+    const { session, foreign } = makeSharedSession({ maxTabs: 2 });
+    expect(await session.newTab()).toBe(0);
+    expect(await session.newTab()).toBe(1);
+    // the foreign page doesn't count toward the cap or show up as a tab
+    await expect(session.newTab()).rejects.toBeInstanceOf(TabLimitError);
+    expect(await session.listTabs()).toHaveLength(2);
+    await session.closeTab(0);
+    expect(foreign.closed).toBe(false);
+  });
+
+  it("captures only its own pages", async () => {
+    const { session, opened, foreign } = makeSharedSession();
+    await session.page();
+    foreign.emit("console", consoleMsg("log", "not mine"));
+    opened[0]?.emit("console", consoleMsg("log", "mine"));
+    expect(session.consoleMessages(false).map((m) => m.text)).toEqual(["mine"]);
+  });
+
+  it("closes only its own pages, leaving the context and foreign pages open", async () => {
+    const { session, context, opened, foreign } = makeSharedSession();
+    await session.page();
+    await session.newTab();
+    await session.close();
+    expect(opened.every((p) => p.closed)).toBe(true);
+    expect(foreign.closed).toBe(false);
+    expect(context.closed).toBe(false);
   });
 });
 

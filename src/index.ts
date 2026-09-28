@@ -6,7 +6,13 @@ export {
   DEFAULT_MAX_CAPTURE_ENTRIES,
   DEFAULT_ACTION_TIMEOUT_MS,
 } from "./session-manager";
-export type { CreateSessionOptions, SessionManagerOptions, Viewport } from "./session-manager";
+export type {
+  CreateSessionOptions,
+  IsolatedSessionOptions,
+  PersistentSessionOptions,
+  SessionManagerOptions,
+  Viewport,
+} from "./session-manager";
 
 export { BrowserProvider } from "./browser-provider";
 export type { BrowserLauncher } from "./browser-provider";
@@ -22,10 +28,12 @@ export {
   ElementRefError,
   NavigationBlockedError,
   PathNotAllowedError,
+  PersistentContextUnavailableError,
 } from "./errors";
 export type { SessionErrorCode } from "./errors";
 
 export { BrowserSession } from "./session";
+export { openWindowPage, DEFAULT_OPEN_WINDOW_TIMEOUT_MS } from "./window-opener";
 export type {
   BrowserSessionOptions,
   CdpTargetInfo,

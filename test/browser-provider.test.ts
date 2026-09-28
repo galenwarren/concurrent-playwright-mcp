@@ -5,8 +5,13 @@ import { BrowserProvider } from "../src/browser-provider";
 class FakeBrowser {
   connected = true;
   closed = false;
+  /** What contexts() returns; a connected-over-CDP browser starts with its default context. */
+  contextList: unknown[] = [];
   isConnected(): boolean {
     return this.connected;
+  }
+  contexts(): unknown[] {
+    return this.contextList;
   }
   async close(): Promise<void> {
     this.closed = true;
@@ -61,5 +66,32 @@ describe("BrowserProvider", () => {
     await provider.acquire();
     await provider.close();
     expect(browser.closed).toBe(true);
+  });
+
+  it("records a connected browser's default context: the one it already has on launch", async () => {
+    const { provider, browser } = setup();
+    const defaultContext = { name: "default" };
+    browser.contextList = [defaultContext];
+    expect(await provider.defaultContext()).toBe(defaultContext);
+    // contexts created later (isolated sessions) never replace it
+    browser.contextList = [{ name: "isolated" }, defaultContext];
+    expect(await provider.defaultContext()).toBe(defaultContext);
+  });
+
+  it("has no default context for a browser that starts without one, even once others exist", async () => {
+    const { provider, browser } = setup();
+    await provider.acquire();
+    browser.contextList = [{ name: "isolated" }];
+    expect(await provider.defaultContext()).toBeNull();
+  });
+
+  it("re-records the default context after a relaunch", async () => {
+    const { provider, browser } = setup();
+    browser.contextList = [{ name: "first" }];
+    await provider.acquire();
+    browser.connected = false;
+    const second = { name: "second" };
+    browser.contextList = [second];
+    expect(await provider.defaultContext()).toBe(second);
   });
 });

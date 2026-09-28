@@ -65,7 +65,7 @@ function requireIndex(index: number | undefined, action: string): number {
   return index;
 }
 
-const SESSION = z.string().min(1).describe("Id of the isolated browser session");
+const SESSION = z.string().min(1).describe("Id of the browser session");
 const REF = z.string().min(1).describe("Element ref from the latest browser_snapshot (e.g. 'e12')");
 const ELEMENT = z.string().min(1).describe("Human description of the element (for logs/errors)");
 
@@ -86,10 +86,11 @@ export function createServer(
     },
     {
       instructions:
-        "Browser automation with one isolated session per agent/task. Allocate a unique " +
+        "Browser automation with one session per agent/task. Allocate a unique " +
         "`sessionId`, call browser_create_session first, then pass it to every other tool. " +
-        "Target elements by `ref` from browser_snapshot (not CSS). Close with " +
-        "browser_close_session when done.",
+        "Sessions are isolated unless created with `persistent: true`, which shares the " +
+        "browser's own profile (its logins persist). Target elements by `ref` from " +
+        "browser_snapshot (not CSS). Close with browser_close_session when done.",
     },
   );
 
@@ -117,9 +118,20 @@ export function createServer(
     {
       title: "Create session",
       description:
-        "Create an isolated browser session. Each session has its own cookies, storage, and tabs; sessions never share state, so many agents can drive separate sessions at once.",
+        "Create a browser session. By default it's isolated: its own cookies, storage, and " +
+        "tabs, sharing nothing with other sessions and discarded on close. With " +
+        "`persistent: true` it runs in the browser's own profile instead: it shares cookies " +
+        "and storage (and so logins) with other persistent sessions, and what it changes " +
+        "persists after it closes. Every session still has its own tabs, each in its own window.",
       inputSchema: {
         sessionId: SESSION,
+        persistent: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Run in the browser's persistent profile instead of an isolated context. " +
+              "Can't be combined with viewport or storageStatePath.",
+          ),
         viewport: z
           .object({ width: z.number().int().positive(), height: z.number().int().positive() })
           .optional()
@@ -130,7 +142,18 @@ export function createServer(
           .describe("Storage-state JSON (within the output dir) to seed cookies/localStorage from"),
       },
     },
-    async ({ sessionId, viewport, storageStatePath }) => {
+    async ({ sessionId, persistent, viewport, storageStatePath }) => {
+      if (persistent) {
+        // Both are options of a fresh context: a persistent session's state is
+        // the profile itself, and its windows keep their real size.
+        if (viewport !== undefined || storageStatePath !== undefined) {
+          throw new InvalidArgumentError(
+            "'viewport' and 'storageStatePath' only apply to isolated sessions, not persistent ones.",
+          );
+        }
+        await manager.createSession(sessionId, { persistent: true });
+        return `Created persistent session '${sessionId}' (browser profile, native window size).`;
+      }
       await manager.createSession(sessionId, {
         ...(viewport !== undefined ? { viewport } : {}),
         ...(storageStatePath !== undefined

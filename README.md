@@ -48,8 +48,9 @@ cli.ts                  entrypoint: load config → start (process signals/exit)
        ├─ policy/url-policy.ts   navigation allowlist + file:/data: blocking (pure)
        ├─ policy/path-policy.ts  filesystem path confinement (pure)
        ├─ errors.ts             error taxonomy: SessionError base + machine-readable codes
-       └─ session-manager.ts    isolated sessions over a BrowserProvider (the core)
-            └─ session.ts        one isolated context: ref actions, capture, storage state
+       └─ session-manager.ts    isolated + persistent sessions over a BrowserProvider (the core)
+            ├─ session.ts        one session: its own pages, ref actions, capture, storage state
+            └─ window-opener.ts  opens a persistent session's pages, each in a new window
 ```
 
 This is **hexagonal**: untrusted input is validated at the edge (`server.ts`) and passed inward as
@@ -166,7 +167,7 @@ Configuration happens at **three layers**:
 | Layer                  | Set by   | Where                                                         | Examples                                                                                |
 | ---------------------- | -------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Server policy & limits | operator | `env` in the client config (stdio) or the server's env (HTTP) | `PW_HEADLESS`, `PW_MAX_SESSIONS`, `PW_ALLOWED_ORIGINS`, `PW_OUTPUT_DIR`, `PW_TRANSPORT` |
-| Per-session            | agent    | `browser_create_session` args                                 | `sessionId` (required), `viewport`, `storageStatePath`                                  |
+| Per-session            | agent    | `browser_create_session` args                                 | `sessionId` (required), `persistent`, `viewport`, `storageStatePath`                    |
 | Per-call               | agent    | each tool's args                                              | `url`, `ref` + `element`, `text`, `path`, …                                             |
 
 Security limits live **only** in the server layer — an agent can't widen them (it can't escape
@@ -195,6 +196,31 @@ closes this server's contexts and disconnects; it does not kill the remote Chrom
 settings (`PW_HEADLESS`, `PW_EXECUTABLE_PATH`, `PW_PROXY_*`) apply only to `chromiumLauncher`, so a
 custom launcher ignores them. Signal handling and process exit stay with the caller.
 
+### Persistent sessions
+
+A browser connected to over CDP has a persistent default context: its real profile, whose cookies
+and storage live on disk. `browser_create_session` with `persistent: true` runs the session there
+instead of in a fresh isolated context, so logins it makes (or finds) persist in the profile, with
+no storage-state files to manage. Any number of persistent sessions can run at once:
+
+- **They share state.** Persistent sessions share the profile's cookies and storage with each other
+  (and with anyone using that browser directly), like tabs of one normal browser. One logging out
+  logs the others out. Isolated sessions are unaffected.
+- **They don't share pages.** Each session sees only its own pages (and the popups they open) in
+  its tabs, capture buffers, and dialogs, and closing it closes only those pages: never the
+  profile, other sessions' pages, or pages opened outside this server.
+- **Each page gets its own window.** `context.newPage()` in a context that already has a window
+  opens a tab there, hidden (and throttled) whenever another tab is in front, so persistent
+  sessions open every page in a new window instead (`Target.createTarget({ newWindow: true })`).
+  If you run the browser under a tiling window manager, make its windows float at full size, or
+  every new window shrinks the rest.
+- **No viewport or storage-state options.** They're options of a fresh context: a persistent
+  session keeps its real window size, and its state is the profile. Combining them is an
+  `INVALID_ARGUMENT` error.
+
+A launched browser has no such context, so asking it for a persistent session fails with
+`PERSISTENT_CONTEXT_UNAVAILABLE`.
+
 ## Tools
 
 The agent discovers these (with full JSON schemas) via `tools/list`; this reference is for human
@@ -203,13 +229,13 @@ integrators. Optional params are marked `?`. Every tool takes `sessionId` except
 
 **Session lifecycle**
 
-| Tool                         | Params (besides `sessionId`)     | Returns                            |
-| ---------------------------- | -------------------------------- | ---------------------------------- |
-| `browser_create_session`     | `viewport?`, `storageStatePath?` | confirmation                       |
-| `browser_list_sessions`      | — (takes no `sessionId`)         | JSON array of live session ids     |
-| `browser_close_session`      | —                                | confirmation                       |
-| `browser_save_storage_state` | `path`                           | path to saved cookies+localStorage |
-| `browser_target_info`        | —                                | the session's CDP target info      |
+| Tool                         | Params (besides `sessionId`)                    | Returns                            |
+| ---------------------------- | ----------------------------------------------- | ---------------------------------- |
+| `browser_create_session`     | `persistent?`, `viewport?`, `storageStatePath?` | confirmation                       |
+| `browser_list_sessions`      | — (takes no `sessionId`)                        | JSON array of live session ids     |
+| `browser_close_session`      | —                                               | confirmation                       |
+| `browser_save_storage_state` | `path`                                          | path to saved cookies+localStorage |
+| `browser_target_info`        | —                                               | the session's CDP target info      |
 
 **Navigation & inspection**
 

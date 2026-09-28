@@ -7,7 +7,12 @@ import {
   type CreateSessionOptions,
   type Viewport,
 } from "../src/session-manager";
-import { DuplicateSessionError, SessionLimitError, SessionNotFoundError } from "../src/errors";
+import {
+  DuplicateSessionError,
+  PersistentContextUnavailableError,
+  SessionLimitError,
+  SessionNotFoundError,
+} from "../src/errors";
 
 /**
  * Minimal fakes implementing only the slice of the Playwright API that
@@ -36,13 +41,22 @@ class FakeContext {
 class FakeBrowser {
   connected = true;
   closed = false;
-  readonly contexts: FakeContext[] = [];
+  /** Contexts created with newContext(), i.e. isolated sessions. */
+  readonly created: FakeContext[] = [];
+  /**
+   * The browser's persistent default context, which only a browser connected to
+   * over CDP has; null for a launched one.
+   */
+  defaultContext: FakeContext | null = new FakeContext(undefined);
   isConnected(): boolean {
     return this.connected;
   }
+  contexts(): FakeContext[] {
+    return [...(this.defaultContext === null ? [] : [this.defaultContext]), ...this.created];
+  }
   async newContext(options: { viewport?: Viewport | null }): Promise<BrowserContext> {
     const context = new FakeContext(options.viewport);
-    this.contexts.push(context);
+    this.created.push(context);
     return context as unknown as BrowserContext;
   }
   async close(): Promise<void> {
@@ -70,8 +84,8 @@ describe("SessionManager isolation", () => {
     await manager.createSession("a");
     await manager.createSession("b");
 
-    expect(browser.contexts).toHaveLength(2);
-    expect(browser.contexts[0]).not.toBe(browser.contexts[1]);
+    expect(browser.created).toHaveLength(2);
+    expect(browser.created[0]).not.toBe(browser.created[1]);
     expect(manager.size).toBe(2);
   });
 
@@ -81,8 +95,8 @@ describe("SessionManager isolation", () => {
     const custom: CreateSessionOptions = { viewport: { width: 375, height: 812 } };
     await manager.createSession("mobile", custom);
 
-    expect(browser.contexts[0]?.viewport).toEqual({ width: 1440, height: 900 });
-    expect(browser.contexts[1]?.viewport).toEqual({ width: 375, height: 812 });
+    expect(browser.created[0]?.viewport).toEqual({ width: 1440, height: 900 });
+    expect(browser.created[1]?.viewport).toEqual({ width: 375, height: 812 });
   });
 
   it("uses a configured default viewport, including null for the native window size", async () => {
@@ -91,8 +105,69 @@ describe("SessionManager isolation", () => {
     await manager.createSession("mobile", { viewport: { width: 375, height: 812 } });
 
     expect(manager.defaultViewport).toBeNull();
-    expect(browser.contexts[0]?.viewport).toBeNull();
-    expect(browser.contexts[1]?.viewport).toEqual({ width: 375, height: 812 });
+    expect(browser.created[0]?.viewport).toBeNull();
+    expect(browser.created[1]?.viewport).toEqual({ width: 375, height: 812 });
+  });
+});
+
+describe("SessionManager persistent sessions", () => {
+  it("run in the browser's default context, without creating one", async () => {
+    const { manager, browser } = setup();
+    await manager.createSession("p", { persistent: true });
+    expect(browser.created).toHaveLength(0);
+    expect(manager.size).toBe(1);
+  });
+
+  it("can run concurrently, all sharing the default context, alongside isolated ones", async () => {
+    const { manager, browser } = setup();
+    await manager.createSession("p1", { persistent: true });
+    await manager.createSession("p2", { persistent: true });
+    await manager.createSession("iso");
+    expect(browser.created).toHaveLength(1);
+    expect(manager.ids()).toEqual(["p1", "p2", "iso"]);
+  });
+
+  it("count toward the session cap", async () => {
+    const { manager } = setup({ maxSessions: 1 });
+    await manager.createSession("p", { persistent: true });
+    await expect(manager.createSession("q", { persistent: true })).rejects.toBeInstanceOf(
+      SessionLimitError,
+    );
+  });
+
+  it("never close the default context, whether closed, evicted, or torn down", async () => {
+    let now = 0;
+    const { manager, browser } = setup({ idleTimeoutMs: 100, now: () => now });
+    await manager.createSession("closed", { persistent: true });
+    await manager.createSession("evicted", { persistent: true });
+    await manager.createSession("torn-down", { persistent: true });
+
+    await manager.closeSession("closed");
+    now = 1000;
+    manager.get("torn-down");
+    expect(await manager.sweepIdle()).toEqual(["evicted"]);
+    await manager.closeAll();
+
+    expect(browser.defaultContext?.closed).toBe(false);
+  });
+
+  it("never mistake an isolated session's context for the default one", async () => {
+    const { manager, browser } = setup();
+    browser.defaultContext = null;
+    await manager.createSession("iso");
+    await expect(manager.createSession("p", { persistent: true })).rejects.toBeInstanceOf(
+      PersistentContextUnavailableError,
+    );
+    expect(browser.created[0]?.closed).toBe(false);
+  });
+
+  it("throw PersistentContextUnavailableError when the browser has no default context", async () => {
+    const { manager, browser } = setup();
+    browser.defaultContext = null;
+    await expect(manager.createSession("p", { persistent: true })).rejects.toBeInstanceOf(
+      PersistentContextUnavailableError,
+    );
+    expect(manager.size).toBe(0);
   });
 });
 
@@ -111,7 +186,7 @@ describe("SessionManager browser lifecycle", () => {
     await Promise.all(ids.map((id) => manager.createSession(id)));
 
     expect(launch).toHaveBeenCalledTimes(1);
-    expect(browser.contexts).toHaveLength(12);
+    expect(browser.created).toHaveLength(12);
     expect(manager.size).toBe(12);
   });
 });
@@ -124,8 +199,8 @@ describe("SessionManager teardown", () => {
 
     await manager.closeSession("drop");
 
-    expect(browser.contexts[0]?.closed).toBe(false);
-    expect(browser.contexts[1]?.closed).toBe(true);
+    expect(browser.created[0]?.closed).toBe(false);
+    expect(browser.created[1]?.closed).toBe(true);
     expect(manager.has("drop")).toBe(false);
     expect(manager.has("keep")).toBe(true);
     expect(manager.size).toBe(1);
@@ -137,7 +212,7 @@ describe("SessionManager teardown", () => {
     await manager.createSession("b");
 
     await manager.closeAll();
-    expect(browser.contexts.every((c) => c.closed)).toBe(true);
+    expect(browser.created.every((c) => c.closed)).toBe(true);
     expect(manager.size).toBe(0);
     // The browser belongs to the provider, not the manager.
     expect(browser.closed).toBe(false);

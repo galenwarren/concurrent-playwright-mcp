@@ -15,7 +15,8 @@ export type SessionErrorCode =
   | "INVALID_ARGUMENT"
   | "ELEMENT_REF_INVALID"
   | "NAVIGATION_BLOCKED"
-  | "PATH_NOT_ALLOWED";
+  | "PATH_NOT_ALLOWED"
+  | "PERSISTENT_CONTEXT_UNAVAILABLE";
 
 /**
  * Base class for every deliberate error in this server. Subclasses set a
@@ -117,6 +118,21 @@ export class PathNotAllowedError extends SessionError {
     super(
       `Path '${requestedPath}' is outside the allowed directory '${baseDir}'. ` +
         `Use a path within it, or change the configured directory.`,
+    );
+  }
+}
+
+/**
+ * Raised when a persistent session is requested but the browser has no
+ * persistent default context to run it in (e.g. it was launched, rather than
+ * connected to over CDP).
+ */
+export class PersistentContextUnavailableError extends SessionError {
+  readonly code = "PERSISTENT_CONTEXT_UNAVAILABLE";
+  constructor() {
+    super(
+      "This browser has no persistent default context (only a browser connected to over CDP " +
+        "has one), so persistent sessions aren't available. Create an isolated session instead.",
     );
   }
 }

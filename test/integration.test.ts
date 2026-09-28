@@ -1,6 +1,9 @@
 import { createServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import { chromium, type Browser } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { BrowserProvider } from "../src/browser-provider";
+import { PersistentContextUnavailableError } from "../src/errors";
 import { chromiumLauncher } from "../src/playwright-launcher";
 import { SessionManager } from "../src/session-manager";
 
@@ -131,5 +134,133 @@ describe.skipIf(!enabled)("real-browser session isolation", () => {
         timeout: 5_000,
       })
       .toBe(true);
+  });
+});
+
+/** A free local TCP port, for the CDP endpoint of a browser we launch. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createNetServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const address = srv.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      srv.close(() => {
+        resolve(port);
+      });
+    });
+  });
+}
+
+/**
+ * Persistent sessions need a browser *connected to* over CDP, which (unlike a
+ * launched one) has a persistent default context. So these tests launch a
+ * Chromium with a debugging port, then connect to it the way production does.
+ */
+describe.skipIf(!enabled)("real-browser persistent sessions (connected over CDP)", () => {
+  let httpServer: Server;
+  let baseUrl: string;
+  let chrome: Browser;
+  let provider: BrowserProvider;
+  let manager: SessionManager;
+
+  beforeAll(async () => {
+    httpServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(PAGE);
+    });
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, "127.0.0.1", resolve);
+    });
+    const address = httpServer.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    baseUrl = `http://127.0.0.1:${String(port)}/`;
+
+    const cdpPort = await freePort();
+    // full Chromium's headless mode (not headless shell), which has real windows
+    chrome = await chromium.launch({
+      channel: "chromium",
+      args: [`--remote-debugging-port=${String(cdpPort)}`],
+    });
+    provider = new BrowserProvider(() =>
+      chromium.connectOverCDP(`http://127.0.0.1:${String(cdpPort)}`),
+    );
+    manager = new SessionManager(provider, { defaultViewport: null });
+  });
+
+  afterEach(async () => {
+    await manager.closeAll();
+  });
+
+  afterAll(async () => {
+    await provider.close();
+    await chrome.close();
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        resolve();
+      });
+    });
+  });
+
+  it("share the profile's storage with each other, but not with isolated sessions", async () => {
+    const [p1, p2, iso] = await Promise.all([
+      manager.createSession("p1", { persistent: true }),
+      manager.createSession("p2", { persistent: true }),
+      manager.createSession("iso"),
+    ]);
+    await Promise.all([p1.navigate(baseUrl), p2.navigate(baseUrl), iso.navigate(baseUrl)]);
+
+    await p1.evaluate("localStorage.setItem('who', 'p1')");
+
+    expect(await p2.evaluate("localStorage.getItem('who')")).toBe("p1");
+    expect(await iso.evaluate("localStorage.getItem('who')")).toBeNull();
+  });
+
+  it("give each persistent session's page a window of its own", async () => {
+    const [p1, p2] = await Promise.all([
+      manager.createSession("w1", { persistent: true }),
+      manager.createSession("w2", { persistent: true }),
+    ]);
+    const [t1, t2] = await Promise.all([p1.cdpTargetInfo(), p2.cdpTargetInfo()]);
+
+    const browserSession = await (await provider.acquire()).newBrowserCDPSession();
+    const windowOf = async (targetId: string): Promise<number> =>
+      (await browserSession.send("Browser.getWindowForTarget", { targetId })).windowId;
+    const [w1, w2] = await Promise.all([windowOf(t1.targetId), windowOf(t2.targetId)]);
+    await browserSession.detach();
+
+    expect(w1).not.toBe(w2);
+    expect(await p1.listTabs()).toHaveLength(1);
+    expect(await p2.listTabs()).toHaveLength(1);
+  });
+
+  it("close only their own pages, leaving other sessions and the browser's own tabs open", async () => {
+    const defaultContext = await provider.defaultContext();
+    const before = defaultContext?.pages().length ?? 0;
+    const [keep, drop] = await Promise.all([
+      manager.createSession("keep", { persistent: true }),
+      manager.createSession("drop", { persistent: true }),
+    ]);
+    await Promise.all([keep.navigate(baseUrl), drop.navigate(baseUrl)]);
+    expect(defaultContext?.pages()).toHaveLength(before + 2);
+
+    await manager.closeSession("drop");
+
+    expect(defaultContext?.pages()).toHaveLength(before + 1);
+    expect(await keep.evaluate("document.title")).toBe("iso");
+  });
+
+  it("are refused by a launched browser, which has no default context", async () => {
+    const launched = new BrowserProvider(chromiumLauncher({ headless: true }));
+    const launchedManager = new SessionManager(launched);
+    try {
+      await launchedManager.createSession("iso");
+      await expect(launchedManager.createSession("p", { persistent: true })).rejects.toBeInstanceOf(
+        PersistentContextUnavailableError,
+      );
+    } finally {
+      await launchedManager.closeAll();
+      await launched.close();
+    }
   });
 });
