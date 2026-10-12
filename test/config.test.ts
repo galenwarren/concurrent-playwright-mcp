@@ -179,4 +179,30 @@ describe("loadConfig", () => {
       expect(describeConfig(loadConfig({}))).toContain("proxy=(none)");
     });
   });
+
+  describe("response cache", () => {
+    it("is off unless PW_CACHE_DIR is set", () => {
+      expect(loadConfig({}).cache).toBeUndefined();
+      expect(loadConfig({ PW_CACHE_DIR: "  " }).cache).toBeUndefined();
+      expect(describeConfig(loadConfig({}))).toContain("cache=(off)");
+    });
+
+    it("resolves the dir and defaults the size to 1 GiB", () => {
+      const config = loadConfig({ PW_CACHE_DIR: "cache" });
+      expect(config.cache).toEqual({ dir: path.resolve("cache"), maxBytes: 1024 * 1024 * 1024 });
+      expect(describeConfig(config)).toContain(`cache=${path.resolve("cache")}:1024MB`);
+    });
+
+    it("takes the size in MB", () => {
+      expect(loadConfig({ PW_CACHE_DIR: "c", PW_CACHE_MAX_MB: "64" }).cache?.maxBytes).toBe(
+        64 * 1024 * 1024,
+      );
+    });
+
+    it("warns about a size without a dir", () => {
+      const warn = muteWarnings();
+      expect(loadConfig({ PW_CACHE_MAX_MB: "64" }).cache).toBeUndefined();
+      expect(warn).toHaveBeenCalled();
+    });
+  });
 });

@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - `start(config, provider)` library entrypoint (exported with the `RunningTransport` type), so
   callers can run the server with their own `BrowserLauncher`, e.g. one that connects to a remote
   Chrome over CDP. The CLI now delegates to it.
+- Response cache: with `PW_CACHE_DIR` (and `PW_CACHE_MAX_MB`) set, `browser_create_session` takes
+  `cacheTtlSeconds`, serving the session's pages through a disk cache shared by every session, via
+  CDP `Fetch` interception per page. New error code `RESPONSE_CACHE_UNAVAILABLE`.
 
 ## [0.1.0] — Unreleased
 

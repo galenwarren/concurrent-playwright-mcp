@@ -167,7 +167,7 @@ Configuration happens at **three layers**:
 | Layer                  | Set by   | Where                                                         | Examples                                                                                |
 | ---------------------- | -------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Server policy & limits | operator | `env` in the client config (stdio) or the server's env (HTTP) | `PW_HEADLESS`, `PW_MAX_SESSIONS`, `PW_ALLOWED_ORIGINS`, `PW_OUTPUT_DIR`, `PW_TRANSPORT` |
-| Per-session            | agent    | `browser_create_session` args                                 | `sessionId` (required), `persistent`, `viewport`, `storageStatePath`                    |
+| Per-session            | agent    | `browser_create_session` args                                 | `sessionId` (required), `persistent`, `viewport`, `storageStatePath`, `cacheTtlSeconds` |
 | Per-call               | agent    | each tool's args                                              | `url`, `ref` + `element`, `text`, `path`, …                                             |
 
 Security limits live **only** in the server layer — an agent can't widen them (it can't escape
@@ -221,6 +221,25 @@ no storage-state files to manage. Any number of persistent sessions can run at o
 A launched browser has no such context, so asking it for a persistent session fails with
 `PERSISTENT_CONTEXT_UNAVAILABLE`.
 
+### Response cache
+
+With `PW_CACHE_DIR` set, a session created with `cacheTtlSeconds` serves its pages through a
+response cache the whole server shares: a request is answered from the cache if it has a response
+stored no more than `cacheTtlSeconds` ago, and cacheable responses are stored as they arrive. Each
+session sets its own TTL against the same entries, and entries survive restarts.
+
+- **What's cached:** GET 200s to requests without `Authorization` or `Range`, whose responses set no
+  cookies, aren't `Cache-Control: no-store` or `private`, and don't vary by `Cookie` or
+  `Authorization`. Freshness directives (`max-age`, `no-cache`, ...) are ignored: the session's TTL
+  decides. Bodies over a tenth of `PW_CACHE_MAX_MB` aren't cached.
+- **How:** each of the session's pages gets a CDP session of its own with `Fetch` interception, so
+  the browser's own HTTP cache stays on (Playwright's `route()` turns it off), and pages outside the
+  session aren't touched. Requests from out-of-process iframes and workers aren't seen; a popup's
+  first requests may be under way before its interception is.
+- **Failures:** reading or writing the cache is logged to stderr and the request goes on to the
+  network. Asking for a cache from a server without `PW_CACHE_DIR` fails with
+  `RESPONSE_CACHE_UNAVAILABLE`.
+
 ## Tools
 
 The agent discovers these (with full JSON schemas) via `tools/list`; this reference is for human
@@ -229,13 +248,13 @@ integrators. Optional params are marked `?`. Every tool takes `sessionId` except
 
 **Session lifecycle**
 
-| Tool                         | Params (besides `sessionId`)                    | Returns                            |
-| ---------------------------- | ----------------------------------------------- | ---------------------------------- |
-| `browser_create_session`     | `persistent?`, `viewport?`, `storageStatePath?` | confirmation                       |
-| `browser_list_sessions`      | — (takes no `sessionId`)                        | JSON array of live session ids     |
-| `browser_close_session`      | —                                               | confirmation                       |
-| `browser_save_storage_state` | `path`                                          | path to saved cookies+localStorage |
-| `browser_target_info`        | —                                               | the session's CDP target info      |
+| Tool                         | Params (besides `sessionId`)                                        | Returns                            |
+| ---------------------------- | ------------------------------------------------------------------- | ---------------------------------- |
+| `browser_create_session`     | `persistent?`, `viewport?`, `storageStatePath?`, `cacheTtlSeconds?` | confirmation                       |
+| `browser_list_sessions`      | — (takes no `sessionId`)                                            | JSON array of live session ids     |
+| `browser_close_session`      | —                                                                   | confirmation                       |
+| `browser_save_storage_state` | `path`                                                              | path to saved cookies+localStorage |
+| `browser_target_info`        | —                                                                   | the session's CDP target info      |
 
 **Navigation & inspection**
 
@@ -292,6 +311,8 @@ default is used; the effective config is logged to stderr at startup.
 | `PW_HOST`              | `127.0.0.1` | Host to bind in `http` mode                                                      |
 | `PW_PORT`              | `3000`      | Port to bind in `http` mode                                                      |
 | `PW_ALLOWED_HOSTS`     | unset       | Extra `Host` values accepted in `http` mode (see below)                          |
+| `PW_CACHE_DIR`         | unset (off) | Directory of the response cache sessions can opt into (see below)                |
+| `PW_CACHE_MAX_MB`      | `1024`      | Cap on the cached bodies' total size; least recently used entries are evicted    |
 
 `PW_VIEWPORT=none` turns off viewport emulation, so pages see the real browser window and screen.
 Use it for headful runs (e.g. under Xvfb) where an emulated viewport would report a window larger

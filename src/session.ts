@@ -90,6 +90,12 @@ export interface BrowserSessionOptions {
    * session's own pages.
    */
   ownsContext?: boolean;
+  /**
+   * Prepares each page the session acquires (e.g. attaches the response cache). Awaited for the
+   * pages the session opens, before they're used; started for popups, whose first requests may
+   * already be under way. Unset: pages are used as they are.
+   */
+  setupPage?: (page: Page) => Promise<void>;
 }
 
 /** Defaults for a session; the single source of truth, re-exported by the manager. */
@@ -128,6 +134,7 @@ export class BrowserSession {
   readonly #context: BrowserContext;
   readonly #openPage: () => Promise<Page>;
   readonly #ownsContext: boolean;
+  readonly #setupPage: ((page: Page) => Promise<void>) | undefined;
   /** Pages this session owns, in the order it acquired them (closed ones pruned lazily). */
   #pages: Page[] = [];
   readonly #maxTabs: number;
@@ -145,6 +152,7 @@ export class BrowserSession {
     this.#context = context;
     this.#openPage = options.openPage ?? (() => context.newPage());
     this.#ownsContext = options.ownsContext ?? true;
+    this.#setupPage = options.setupPage;
     this.#maxTabs = options.maxTabs ?? DEFAULT_MAX_TABS;
     this.#maxCaptureEntries = options.maxCaptureEntries ?? DEFAULT_MAX_CAPTURE_ENTRIES;
     this.#actionTimeoutMs = options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
@@ -159,9 +167,25 @@ export class BrowserSession {
     if (this.#activePage !== null && !this.#activePage.isClosed()) {
       return this.#activePage;
     }
-    const page = await this.#openPage();
+    const page = await this.#openSetUpPage();
     this.#track(page);
     this.#activePage = page;
+    return page;
+  }
+
+  /** Open a page and set it up, closing it again (and rethrowing) if setup fails. */
+  async #openSetUpPage(): Promise<Page> {
+    const page = await this.#openPage();
+    if (this.#setupPage !== undefined) {
+      try {
+        await this.#setupPage(page);
+      } catch (error) {
+        await page.close().catch(() => {
+          // the setup error is the one to report
+        });
+        throw error;
+      }
+    }
     return page;
   }
 
@@ -178,6 +202,10 @@ export class BrowserSession {
     this.#attachCapture(page);
     page.on("popup", (popup) => {
       this.#track(popup);
+      this.#setupPage?.(popup).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.error(`[concurrent-playwright-mcp] setting up a popup failed: ${detail}`);
+      });
     });
   }
 
@@ -384,7 +412,7 @@ export class BrowserSession {
     if (this.#livePages().length >= this.#maxTabs) {
       throw new TabLimitError(this.#maxTabs);
     }
-    this.#track(await this.#openPage());
+    this.#track(await this.#openSetUpPage());
     return this.#livePages().length - 1;
   }
 

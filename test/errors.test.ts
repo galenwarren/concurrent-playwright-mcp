@@ -6,6 +6,7 @@ import {
   NavigationBlockedError,
   PathNotAllowedError,
   PersistentContextUnavailableError,
+  ResponseCacheUnavailableError,
   SessionError,
   SessionLimitError,
   SessionNotFoundError,
@@ -29,6 +30,11 @@ describe("error taxonomy", () => {
         new PersistentContextUnavailableError(),
         "PERSISTENT_CONTEXT_UNAVAILABLE",
         "PersistentContextUnavailableError",
+      ],
+      [
+        new ResponseCacheUnavailableError(),
+        "RESPONSE_CACHE_UNAVAILABLE",
+        "ResponseCacheUnavailableError",
       ],
     ] as const;
 

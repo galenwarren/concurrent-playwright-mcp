@@ -7,6 +7,7 @@ export {
   DEFAULT_ACTION_TIMEOUT_MS,
 } from "./session-manager";
 export type {
+  CommonSessionOptions,
   CreateSessionOptions,
   IsolatedSessionOptions,
   PersistentSessionOptions,
@@ -29,6 +30,7 @@ export {
   NavigationBlockedError,
   PathNotAllowedError,
   PersistentContextUnavailableError,
+  ResponseCacheUnavailableError,
 } from "./errors";
 export type { SessionErrorCode } from "./errors";
 
@@ -56,5 +58,19 @@ export { createServer } from "./server";
 export { start } from "./start";
 export type { RunningTransport } from "./transport/stdio";
 
-export { loadConfig, describeConfig, DEFAULT_SECURITY } from "./config";
-export type { AppConfig, ManagerConfig, TransportConfig, SecurityConfig } from "./config";
+export {
+  ResponseCache,
+  attachResponseCache,
+  isCacheableRequest,
+  isCacheableResponse,
+} from "./response-cache";
+export type { CachedResponse, HeaderEntry } from "./response-cache";
+
+export { loadConfig, describeConfig, DEFAULT_SECURITY, DEFAULT_CACHE_MAX_MB } from "./config";
+export type {
+  AppConfig,
+  CacheConfig,
+  ManagerConfig,
+  TransportConfig,
+  SecurityConfig,
+} from "./config";

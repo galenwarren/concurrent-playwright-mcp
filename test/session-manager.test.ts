@@ -1,6 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Browser, BrowserContext } from "playwright";
 import { BrowserProvider } from "../src/browser-provider";
+import { ResponseCache } from "../src/response-cache";
 import {
   SessionManager,
   type SessionManagerOptions,
@@ -10,6 +14,7 @@ import {
 import {
   DuplicateSessionError,
   PersistentContextUnavailableError,
+  ResponseCacheUnavailableError,
   SessionLimitError,
   SessionNotFoundError,
 } from "../src/errors";
@@ -322,6 +327,34 @@ describe("SessionManager idle sweeper", () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("SessionManager response cache", () => {
+  it("rejects a cached session when there's no cache, before touching the browser", async () => {
+    const { manager, browser, launch } = setup();
+    await expect(manager.createSession("c", { cacheTtlMs: 60_000 })).rejects.toBeInstanceOf(
+      ResponseCacheUnavailableError,
+    );
+    await expect(
+      manager.createSession("p", { persistent: true, cacheTtlMs: 60_000 }),
+    ).rejects.toBeInstanceOf(ResponseCacheUnavailableError);
+    expect(launch).not.toHaveBeenCalled();
+    expect(browser.created).toHaveLength(0);
+    expect(manager.size).toBe(0);
+  });
+
+  it("creates cached sessions of either kind when there is one", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "response-cache-"));
+    try {
+      const responseCache = await ResponseCache.open(dir, 1024 * 1024);
+      const { manager } = setup({ responseCache });
+      await manager.createSession("c", { cacheTtlMs: 60_000 });
+      await manager.createSession("p", { persistent: true, cacheTtlMs: 60_000 });
+      expect(manager.size).toBe(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

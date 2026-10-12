@@ -50,12 +50,24 @@ export interface TransportConfig {
   allowedHosts?: string[];
 }
 
+/** The response cache sessions can opt into (`cacheTtlSeconds` on create). */
+export interface CacheConfig {
+  /** Directory the cached responses are kept in, across restarts. */
+  dir: string;
+  /** Cap on the cached bodies' total size; least recently used entries are evicted past it. */
+  maxBytes: number;
+}
+
+export const DEFAULT_CACHE_MAX_MB = 1024;
+
 /** The full resolved configuration the CLI wires into the server. */
 export interface AppConfig {
   launch: LaunchOptions;
   manager: ManagerConfig;
   security: SecurityConfig;
   transport: TransportConfig;
+  /** Unset: no response cache, so sessions can't ask for one. */
+  cache?: CacheConfig;
 }
 
 type Env = Record<string, string | undefined>;
@@ -222,12 +234,26 @@ export function loadConfig(env: Env = process.env): AppConfig {
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
   };
 
-  return { launch, manager, security, transport };
+  const cacheDir = env.PW_CACHE_DIR?.trim();
+  const cacheMaxMb = envInt(env, "PW_CACHE_MAX_MB", DEFAULT_CACHE_MAX_MB, 1);
+  if ((cacheDir === undefined || cacheDir === "") && env.PW_CACHE_MAX_MB !== undefined) {
+    warn("PW_CACHE_MAX_MB is set without PW_CACHE_DIR; ignoring it.");
+  }
+
+  return {
+    launch,
+    manager,
+    security,
+    transport,
+    ...(cacheDir !== undefined && cacheDir !== ""
+      ? { cache: { dir: path.resolve(cacheDir), maxBytes: cacheMaxMb * 1024 * 1024 } }
+      : {}),
+  };
 }
 
 /** One-line, stderr-safe summary of the effective config, for startup logging. */
 export function describeConfig(config: AppConfig): string {
-  const { launch, manager, security, transport } = config;
+  const { launch, manager, security, transport, cache } = config;
   const where =
     transport.mode === "http" ? `http://${transport.host}:${String(transport.port)}` : "stdio";
   return [
@@ -245,5 +271,6 @@ export function describeConfig(config: AppConfig): string {
     `allowFileUrls=${String(security.allowFileUrls)}`,
     `allowedOrigins=${security.allowedOrigins ? security.allowedOrigins.join(",") : "(any)"}`,
     `uploadDir=${security.uploadDir ?? "(unrestricted)"}`,
+    `cache=${cache === undefined ? "(off)" : `${cache.dir}:${String(cache.maxBytes / (1024 * 1024))}MB`}`,
   ].join(" ");
 }

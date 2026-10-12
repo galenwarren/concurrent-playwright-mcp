@@ -140,9 +140,22 @@ export function createServer(
           .string()
           .optional()
           .describe("Storage-state JSON (within the output dir) to seed cookies/localStorage from"),
+        cacheTtlSeconds: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "Serve the session's pages through the server's response cache: answer requests " +
+              "with cached responses up to this many seconds old, and cache cacheable responses " +
+              "(GET 200s without cookies). Omit for no caching. Requires a server cache.",
+          ),
       },
     },
-    async ({ sessionId, persistent, viewport, storageStatePath }) => {
+    async ({ sessionId, persistent, viewport, storageStatePath, cacheTtlSeconds }) => {
+      const cache = cacheTtlSeconds !== undefined ? { cacheTtlMs: cacheTtlSeconds * 1000 } : {};
+      const cached =
+        cacheTtlSeconds !== undefined ? `, responses cached up to ${String(cacheTtlSeconds)}s` : "";
       if (persistent) {
         // Both are options of a fresh context: a persistent session's state is
         // the profile itself, and its windows keep their real size.
@@ -151,19 +164,20 @@ export function createServer(
             "'viewport' and 'storageStatePath' only apply to isolated sessions, not persistent ones.",
           );
         }
-        await manager.createSession(sessionId, { persistent: true });
-        return `Created persistent session '${sessionId}' (browser profile, native window size).`;
+        await manager.createSession(sessionId, { persistent: true, ...cache });
+        return `Created persistent session '${sessionId}' (browser profile, native window size${cached}).`;
       }
       await manager.createSession(sessionId, {
         ...(viewport !== undefined ? { viewport } : {}),
         ...(storageStatePath !== undefined
           ? { storageStatePath: resolveWithinDir(security.outputDir, storageStatePath) }
           : {}),
+        ...cache,
       });
       const size = viewport ?? manager.defaultViewport;
       const described =
         size === null ? "native window size" : `${String(size.width)}x${String(size.height)}`;
-      return `Created session '${sessionId}' (${described}).`;
+      return `Created session '${sessionId}' (${described}${cached}).`;
     },
   );
 

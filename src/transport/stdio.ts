@@ -1,6 +1,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { BrowserProvider } from "../browser-provider";
 import type { AppConfig } from "../config";
+import type { ResponseCache } from "../response-cache";
 import { createServer } from "../server";
 import { SessionManager } from "../session-manager";
 
@@ -16,8 +17,12 @@ export interface RunningTransport {
 export async function runStdio(
   config: AppConfig,
   provider: BrowserProvider,
+  responseCache?: ResponseCache,
 ): Promise<RunningTransport> {
-  const manager = new SessionManager(provider, config.manager);
+  const manager = new SessionManager(provider, {
+    ...config.manager,
+    ...(responseCache !== undefined ? { responseCache } : {}),
+  });
   manager.startIdleSweeper();
   const server = createServer(manager, config.security);
   await server.connect(new StdioServerTransport());

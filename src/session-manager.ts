@@ -1,5 +1,6 @@
-import type { Browser, BrowserContextOptions } from "playwright";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
 import type { BrowserProvider } from "./browser-provider";
+import { attachResponseCache, type ResponseCache } from "./response-cache";
 import {
   BrowserSession,
   DEFAULT_ACTION_TIMEOUT_MS,
@@ -9,6 +10,7 @@ import {
 import {
   DuplicateSessionError,
   PersistentContextUnavailableError,
+  ResponseCacheUnavailableError,
   SessionLimitError,
   SessionNotFoundError,
 } from "./errors";
@@ -28,7 +30,17 @@ export interface Viewport {
  */
 export type CreateSessionOptions = IsolatedSessionOptions | PersistentSessionOptions;
 
-export interface IsolatedSessionOptions {
+/** Options for either kind of session. */
+export interface CommonSessionOptions {
+  /**
+   * Serve the session's pages through the server's response cache: requests are answered with
+   * cached responses up to this old, and cacheable responses are stored. Unset: no caching.
+   * Requires a {@link SessionManagerOptions.responseCache}.
+   */
+  cacheTtlMs?: number;
+}
+
+export interface IsolatedSessionOptions extends CommonSessionOptions {
   persistent?: false;
   viewport?: Viewport;
   /** Path to a Playwright storageState JSON to seed cookies/localStorage from. */
@@ -42,7 +54,7 @@ export interface IsolatedSessionOptions {
  * whatever they change persists in the profile. Each of their pages opens in its
  * own window, so none is ever a hidden background tab.
  */
-export interface PersistentSessionOptions {
+export interface PersistentSessionOptions extends CommonSessionOptions {
   persistent: true;
 }
 
@@ -67,6 +79,11 @@ export interface SessionManagerOptions {
    * {@link DEFAULT_VIEWPORT}.
    */
   defaultViewport?: Viewport | null;
+  /**
+   * The response cache sessions created with `cacheTtlMs` use. Shared, so one cache can back
+   * many managers. Unset: creating a session with `cacheTtlMs` throws.
+   */
+  responseCache?: ResponseCache;
   /** Clock, injectable for deterministic tests. Defaults to Date.now. */
   now?: () => number;
 }
@@ -101,6 +118,7 @@ export class SessionManager {
   readonly #maxCaptureEntries: number;
   readonly #actionTimeoutMs: number;
   readonly #defaultViewport: Viewport | null;
+  readonly #responseCache: ResponseCache | undefined;
   readonly #now: () => number;
   #sweepTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -113,6 +131,7 @@ export class SessionManager {
     this.#actionTimeoutMs = options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
     this.#defaultViewport =
       options.defaultViewport === undefined ? DEFAULT_VIEWPORT : options.defaultViewport;
+    this.#responseCache = options.responseCache;
     this.#now = options.now ?? Date.now;
   }
 
@@ -151,10 +170,13 @@ export class SessionManager {
     if (this.#sessions.size >= this.#maxSessions) {
       throw new SessionLimitError(this.#maxSessions);
     }
+    if (options.cacheTtlMs !== undefined && this.#responseCache === undefined) {
+      throw new ResponseCacheUnavailableError();
+    }
     const browser = await this.#provider.acquire();
     const session =
       options.persistent === true
-        ? await this.#persistentSession(browser)
+        ? await this.#persistentSession(browser, options)
         : await this.#isolatedSession(browser, options);
     this.#sessions.set(sessionId, { session, lastUsed: this.#now() });
     return session;
@@ -172,23 +194,43 @@ export class SessionManager {
       contextOptions.storageState = options.storageStatePath;
     }
     const context = await browser.newContext(contextOptions);
-    return new BrowserSession(context, this.#sessionOptions());
+    return new BrowserSession(context, {
+      ...this.#sessionOptions(),
+      ...this.#cacheSetup(context, options),
+    });
   }
 
   /**
    * A session in the browser's persistent default context, which it shares and
    * so never closes; each of its pages opens in a window of its own.
    */
-  async #persistentSession(browser: Browser): Promise<BrowserSession> {
+  async #persistentSession(
+    browser: Browser,
+    options: PersistentSessionOptions,
+  ): Promise<BrowserSession> {
     const context = await this.#provider.defaultContext();
     if (context === null) {
       throw new PersistentContextUnavailableError();
     }
     return new BrowserSession(context, {
       ...this.#sessionOptions(),
+      ...this.#cacheSetup(context, options),
       ownsContext: false,
       openPage: () => openWindowPage(browser, context),
     });
+  }
+
+  /** The page setup that serves a session's pages through the cache, if it asked for that. */
+  #cacheSetup(
+    context: BrowserContext,
+    options: CommonSessionOptions,
+  ): { setupPage?: (page: Page) => Promise<void> } {
+    const cache = this.#responseCache;
+    const ttlMs = options.cacheTtlMs;
+    if (cache === undefined || ttlMs === undefined) {
+      return {};
+    }
+    return { setupPage: (page) => attachResponseCache(context, page, cache, ttlMs) };
   }
 
   #sessionOptions(): { maxTabs: number; maxCaptureEntries: number; actionTimeoutMs: number } {

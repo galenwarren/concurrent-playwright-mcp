@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { BrowserProvider } from "../browser-provider";
 import type { AppConfig } from "../config";
+import type { ResponseCache } from "../response-cache";
 import { createServer } from "../server";
 import { SessionManager } from "../session-manager";
 import type { RunningTransport } from "./stdio";
@@ -79,12 +80,16 @@ function allowedHostsFor(config: AppConfig): string[] {
 export async function runHttp(
   config: AppConfig,
   provider: BrowserProvider,
+  responseCache?: ResponseCache,
 ): Promise<RunningTransport> {
   const connections = new Map<string, Connection>();
   const allowedHosts = allowedHostsFor(config);
 
   function open(): Connection {
-    const manager = new SessionManager(provider, config.manager);
+    const manager = new SessionManager(provider, {
+      ...config.manager,
+      ...(responseCache !== undefined ? { responseCache } : {}),
+    });
     manager.startIdleSweeper();
     const server = createServer(manager, config.security);
     const transport = new StreamableHTTPServerTransport({

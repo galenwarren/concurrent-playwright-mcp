@@ -16,7 +16,8 @@ export type SessionErrorCode =
   | "ELEMENT_REF_INVALID"
   | "NAVIGATION_BLOCKED"
   | "PATH_NOT_ALLOWED"
-  | "PERSISTENT_CONTEXT_UNAVAILABLE";
+  | "PERSISTENT_CONTEXT_UNAVAILABLE"
+  | "RESPONSE_CACHE_UNAVAILABLE";
 
 /**
  * Base class for every deliberate error in this server. Subclasses set a
@@ -133,6 +134,20 @@ export class PersistentContextUnavailableError extends SessionError {
     super(
       "This browser has no persistent default context (only a browser connected to over CDP " +
         "has one), so persistent sessions aren't available. Create an isolated session instead.",
+    );
+  }
+}
+
+/**
+ * Raised when a session asks for its responses to be cached but the server has no response
+ * cache (`PW_CACHE_DIR` unset).
+ */
+export class ResponseCacheUnavailableError extends SessionError {
+  readonly code = "RESPONSE_CACHE_UNAVAILABLE";
+  constructor() {
+    super(
+      "This server has no response cache (PW_CACHE_DIR is unset), so sessions can't cache " +
+        "responses. Create the session without cacheTtlSeconds.",
     );
   }
 }
