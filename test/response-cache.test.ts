@@ -6,6 +6,7 @@ import {
   handlePausedRequest,
   isCacheableRequest,
   isCacheableResponse,
+  matchesDomain,
   replayHeaders,
   ResponseCache,
   type CachedResponse,
@@ -28,19 +29,43 @@ describe("cacheability", () => {
     expect(isCacheableRequest("GET", { range: "bytes=0-10" })).toBe(false);
   });
 
-  it("stores 200s that set no cookies and aren't no-store, private, or credential-varying", () => {
+  it("stores any 200 that doesn't vary by credentials, under the relaxed rules", () => {
     expect(
       isCacheableResponse(200, [{ name: "Cache-Control", value: "max-age=0, no-cache" }]),
     ).toBe(true);
     expect(isCacheableResponse(200, [{ name: "Vary", value: "Accept-Encoding" }])).toBe(true);
-    expect(isCacheableResponse(304, [])).toBe(false);
-    expect(isCacheableResponse(200, [{ name: "Set-Cookie", value: "a=b" }])).toBe(false);
+    expect(isCacheableResponse(200, [{ name: "Cache-Control", value: "private=foo" }])).toBe(true);
     expect(isCacheableResponse(200, [{ name: "cache-control", value: "public, no-store" }])).toBe(
-      false,
+      true,
     );
-    expect(isCacheableResponse(200, [{ name: "Cache-Control", value: "private=foo" }])).toBe(false);
+    expect(isCacheableResponse(200, [{ name: "Set-Cookie", value: "a=b" }])).toBe(true);
+    expect(isCacheableResponse(304, [])).toBe(false);
     expect(isCacheableResponse(200, [{ name: "Vary", value: "Accept, Cookie" }])).toBe(false);
     expect(isCacheableResponse(200, [{ name: "vary", value: "*" }])).toBe(false);
+  });
+
+  it("refuses no-store and cookie-setting responses under the strict rules, but not private", () => {
+    const strict = { strict: true };
+    expect(isCacheableResponse(200, [], strict)).toBe(true);
+    expect(isCacheableResponse(200, [{ name: "Cache-Control", value: "private" }], strict)).toBe(
+      true,
+    );
+    expect(
+      isCacheableResponse(200, [{ name: "Cache-Control", value: "public, no-store" }], strict),
+    ).toBe(false);
+    expect(isCacheableResponse(200, [{ name: "Set-Cookie", value: "a=b" }], strict)).toBe(false);
+    expect(isCacheableResponse(200, [{ name: "Vary", value: "Cookie" }], strict)).toBe(false);
+  });
+
+  it("matches a domain's own host and its subdomains only", () => {
+    const domains = ["example.com"];
+    expect(matchesDomain("example.com", domains)).toBe(true);
+    expect(matchesDomain("www.example.com", domains)).toBe(true);
+    expect(matchesDomain("a.b.example.com", domains)).toBe(true);
+    expect(matchesDomain("WWW.Example.COM", domains)).toBe(true);
+    expect(matchesDomain("badexample.com", domains)).toBe(false);
+    expect(matchesDomain("example.com.evil.test", domains)).toBe(false);
+    expect(matchesDomain("example.com", [])).toBe(false);
   });
 
   it("replays headers without encoding, length, hop-by-hop, cookie, or pseudo ones", () => {
@@ -75,7 +100,7 @@ describe("ResponseCache", () => {
   });
 
   it("returns what was stored, while it's no older than the reader accepts", async () => {
-    const cache = await ResponseCache.open(dir, MB, clock);
+    const cache = await ResponseCache.open(dir, MB, { now: clock });
     const stored = response("hello", [{ name: "Content-Type", value: "text/plain" }]);
     await cache.put("https://a.test/x", stored);
 
@@ -87,7 +112,7 @@ describe("ResponseCache", () => {
   });
 
   it("replaces an entry, keeping the size accounting right", async () => {
-    const cache = await ResponseCache.open(dir, MB, clock);
+    const cache = await ResponseCache.open(dir, MB, { now: clock });
     await cache.put("https://a.test/x", response("12345"));
     await cache.put("https://a.test/x", response("12"));
     expect(cache.totalBytes).toBe(2);
@@ -95,7 +120,7 @@ describe("ResponseCache", () => {
   });
 
   it("keeps concurrent stores of one url consistent", async () => {
-    const cache = await ResponseCache.open(dir, MB, clock);
+    const cache = await ResponseCache.open(dir, MB, { now: clock });
     await Promise.all(
       ["a", "bb", "ccc", "dddd"].map((body) => cache.put("https://a.test/x", response(body))),
     );
@@ -105,7 +130,7 @@ describe("ResponseCache", () => {
 
   it("evicts the least recently used entries past the size cap", async () => {
     // 100 bytes in all, entries of up to 10
-    const cache = await ResponseCache.open(dir, 100, clock);
+    const cache = await ResponseCache.open(dir, 100, { now: clock });
     for (let i = 0; i < 10; i++) {
       await cache.put(`https://a.test/${String(i)}`, response("0123456789"));
     }
@@ -120,7 +145,7 @@ describe("ResponseCache", () => {
   });
 
   it("skips a body over a tenth of the cap", async () => {
-    const cache = await ResponseCache.open(dir, 100, clock);
+    const cache = await ResponseCache.open(dir, 100, { now: clock });
     expect(cache.maxEntryBytes).toBe(10);
     await cache.put("https://a.test/big", response("01234567890"));
     expect(cache.totalBytes).toBe(0);
@@ -128,12 +153,12 @@ describe("ResponseCache", () => {
   });
 
   it("finds its entries again after a restart, and clears out partial writes", async () => {
-    const first = await ResponseCache.open(dir, MB, clock);
+    const first = await ResponseCache.open(dir, MB, { now: clock });
     await first.put("https://a.test/x", response("kept"));
     await writeFile(path.join(dir, "deadbeef.body"), "orphan");
     await writeFile(path.join(dir, "deadbeef.json.1234.tmp"), "partial");
 
-    const second = await ResponseCache.open(dir, MB, clock);
+    const second = await ResponseCache.open(dir, MB, { now: clock });
     expect(second.totalBytes).toBe(4);
     expect((await second.get("https://a.test/x", 1))?.body.toString()).toBe("kept");
     expect((await readdir(dir)).sort()).toHaveLength(2);
@@ -223,7 +248,7 @@ describe("handlePausedRequest", () => {
   it("doesn't store uncacheable or declared-too-big responses", async () => {
     const small = await ResponseCache.open(dir, 100);
     await handlePausedRequest(
-      paused({ responseStatusCode: 200, responseHeaders: [{ name: "Set-Cookie", value: "a" }] }),
+      paused({ responseStatusCode: 200, responseHeaders: [{ name: "Vary", value: "Cookie" }] }),
       fetch,
       small,
       60_000,
@@ -240,6 +265,50 @@ describe("handlePausedRequest", () => {
     await handlePausedRequest(paused({ responseErrorReason: "Failed" }), fetch, small, 60_000);
     expect(fetch.calls).toEqual(["continue r1", "continue r1", "continue r1"]);
     expect(small.totalBytes).toBe(0);
+  });
+
+  it("stores a cookie-setting response from a non-strict host, without its Set-Cookie", async () => {
+    const strictCache = await ResponseCache.open(dir, MB, { strictDomains: ["strict.test"] });
+    await handlePausedRequest(
+      paused({
+        responseStatusCode: 200,
+        responseHeaders: [
+          { name: "Content-Type", value: "text/html" },
+          { name: "Set-Cookie", value: "session=1" },
+        ],
+      }),
+      fetch,
+      strictCache,
+      60_000,
+    );
+    expect(fetch.calls).toEqual(["body r1", "continue r1"]);
+    expect((await strictCache.get(url, 60_000))?.headers).toEqual([
+      { name: "Content-Type", value: "text/html" },
+    ]);
+  });
+
+  it("only lets a cookie-setting or no-store response from a strict domain through", async () => {
+    const strictCache = await ResponseCache.open(dir, MB, { strictDomains: ["a.test"] });
+    // a subdomain, in mixed case
+    const strictUrl = "https://WWW.A.test/page";
+    for (const header of [
+      { name: "Set-Cookie", value: "session=1" },
+      { name: "Cache-Control", value: "no-store" },
+    ]) {
+      await handlePausedRequest(
+        {
+          requestId: "r1",
+          request: { url: strictUrl, method: "GET", headers: {} },
+          responseStatusCode: 200,
+          responseHeaders: [header],
+        },
+        fetch,
+        strictCache,
+        60_000,
+      );
+    }
+    expect(fetch.calls).toEqual(["continue r1", "continue r1"]);
+    expect(strictCache.totalBytes).toBe(0);
   });
 
   it("logs a failed store and still lets the response through", async () => {

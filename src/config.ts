@@ -56,6 +56,11 @@ export interface CacheConfig {
   dir: string;
   /** Cap on the cached bodies' total size; least recently used entries are evicted past it. */
   maxBytes: number;
+  /**
+   * Domains whose responses are cached only under the strict rules (no `no-store`, no
+   * `Set-Cookie`). Each matches its own host and every subdomain. Empty: none.
+   */
+  strictDomains: readonly string[];
 }
 
 export const DEFAULT_CACHE_MAX_MB = 1024;
@@ -239,6 +244,12 @@ export function loadConfig(env: Env = process.env): AppConfig {
   if ((cacheDir === undefined || cacheDir === "") && env.PW_CACHE_MAX_MB !== undefined) {
     warn("PW_CACHE_MAX_MB is set without PW_CACHE_DIR; ignoring it.");
   }
+  const strictDomains = (parseList(env, "PW_CACHE_STRICT_DOMAINS") ?? [])
+    .map((domain) => domain.toLowerCase().replace(/^\./, ""))
+    .filter((domain) => domain !== "");
+  if ((cacheDir === undefined || cacheDir === "") && env.PW_CACHE_STRICT_DOMAINS !== undefined) {
+    warn("PW_CACHE_STRICT_DOMAINS is set without PW_CACHE_DIR; ignoring it.");
+  }
 
   return {
     launch,
@@ -246,7 +257,13 @@ export function loadConfig(env: Env = process.env): AppConfig {
     security,
     transport,
     ...(cacheDir !== undefined && cacheDir !== ""
-      ? { cache: { dir: path.resolve(cacheDir), maxBytes: cacheMaxMb * 1024 * 1024 } }
+      ? {
+          cache: {
+            dir: path.resolve(cacheDir),
+            maxBytes: cacheMaxMb * 1024 * 1024,
+            strictDomains,
+          },
+        }
       : {}),
   };
 }
@@ -272,5 +289,10 @@ export function describeConfig(config: AppConfig): string {
     `allowedOrigins=${security.allowedOrigins ? security.allowedOrigins.join(",") : "(any)"}`,
     `uploadDir=${security.uploadDir ?? "(unrestricted)"}`,
     `cache=${cache === undefined ? "(off)" : `${cache.dir}:${String(cache.maxBytes / (1024 * 1024))}MB`}`,
+    ...(cache === undefined
+      ? []
+      : [
+          `cacheStrict=${cache.strictDomains.length > 0 ? cache.strictDomains.join(",") : "(none)"}`,
+        ]),
   ].join(" ");
 }

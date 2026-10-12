@@ -228,10 +228,17 @@ response cache the whole server shares: a request is answered from the cache if 
 stored no more than `cacheTtlSeconds` ago, and cacheable responses are stored as they arrive. Each
 session sets its own TTL against the same entries, and entries survive restarts.
 
-- **What's cached:** GET 200s to requests without `Authorization` or `Range`, whose responses set no
-  cookies, aren't `Cache-Control: no-store` or `private`, and don't vary by `Cookie` or
-  `Authorization`. Freshness directives (`max-age`, `no-cache`, ...) are ignored: the session's TTL
-  decides. Bodies over a tenth of `PW_CACHE_MAX_MB` aren't cached.
+- **What's cached:** GET 200s to requests without `Authorization` or `Range`, whose responses don't
+  vary by `Cookie`, `Authorization` or `*`. That includes responses marked `Cache-Control: private`
+  or `no-store` and ones that set cookies: every session shares one browser profile and one user,
+  and the cache isn't shared beyond the server. Freshness directives (`max-age`, `no-cache`, ...)
+  are ignored: the session's TTL decides. Bodies over a tenth of `PW_CACHE_MAX_MB` aren't cached.
+- **Cookies:** a stored copy never keeps `Set-Cookie`, so a hit sets no cookies; the request that
+  stored it still delivered its cookies to the browser.
+- **Strict domains:** sites that rely on `no-store` or on each response setting cookies can be held
+  to the old rules with `PW_CACHE_STRICT_DOMAINS` (comma-separated, e.g. `bank.example,.shop.test`).
+  A domain covers its own host and every subdomain (`example.com` covers `www.example.com`, not
+  `badexample.com`). Their responses are cached only if they set no cookies and aren't `no-store`.
 - **How:** each of the session's pages gets a CDP session of its own with `Fetch` interception, so
   the browser's own HTTP cache stays on (Playwright's `route()` turns it off), and pages outside the
   session aren't touched. Requests from out-of-process iframes and workers aren't seen; a popup's
@@ -290,29 +297,30 @@ integrators. Optional params are marked `?`. Every tool takes `sessionId` except
 Invalid values (e.g. a negative `PW_MAX_SESSIONS`) are rejected with a warning on stderr and the
 default is used; the effective config is logged to stderr at startup.
 
-| Var                    | Default     | Meaning                                                                          |
-| ---------------------- | ----------- | -------------------------------------------------------------------------------- |
-| `PW_HEADLESS`          | `true`      | `false` to show browser windows                                                  |
-| `PW_MAX_SESSIONS`      | `50`        | Hard cap on live sessions                                                        |
-| `PW_MAX_TABS`          | `20`        | Hard cap on tabs per session                                                     |
-| `PW_MAX_CAPTURE`       | `1000`      | Max console/network entries retained per session                                 |
-| `PW_IDLE_TIMEOUT_MS`   | `0` (off)   | Evict a session after this long with no use                                      |
-| `PW_OUTPUT_DIR`        | `./output`  | Directory screenshots are written to (paths confined to it)                      |
-| `PW_UPLOAD_DIR`        | unset (any) | Confine `browser_file_upload` paths to this directory                            |
-| `PW_ALLOWED_ORIGINS`   | unset (any) | Comma-separated origin allowlist for navigation                                  |
-| `PW_ALLOW_FILE_URLS`   | `false`     | Allow `file:`/`data:` navigation                                                 |
-| `PW_ACTION_TIMEOUT_MS` | `15000`     | Per-action timeout for element interactions                                      |
-| `PW_VIEWPORT`          | `1440x900`  | Default session viewport: `WIDTHxHEIGHT`, or `none` for no emulation (see below) |
-| `PW_EXECUTABLE_PATH`   | unset       | Use a specific Chromium build                                                    |
-| `PW_PROXY_URL`         | unset       | Route browser traffic through this proxy (`http`/`https`/`socks5` URL)           |
-| `PW_PROXY_USERNAME`    | unset       | Proxy auth username (requires `PW_PROXY_URL`)                                    |
-| `PW_PROXY_PASSWORD`    | unset       | Proxy auth password (requires `PW_PROXY_URL`; never logged)                      |
-| `PW_TRANSPORT`         | `stdio`     | `http` to serve over Streamable HTTP                                             |
-| `PW_HOST`              | `127.0.0.1` | Host to bind in `http` mode                                                      |
-| `PW_PORT`              | `3000`      | Port to bind in `http` mode                                                      |
-| `PW_ALLOWED_HOSTS`     | unset       | Extra `Host` values accepted in `http` mode (see below)                          |
-| `PW_CACHE_DIR`         | unset (off) | Directory of the response cache sessions can opt into (see below)                |
-| `PW_CACHE_MAX_MB`      | `1024`      | Cap on the cached bodies' total size; least recently used entries are evicted    |
+| Var                       | Default     | Meaning                                                                                                    |
+| ------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `PW_HEADLESS`             | `true`      | `false` to show browser windows                                                                            |
+| `PW_MAX_SESSIONS`         | `50`        | Hard cap on live sessions                                                                                  |
+| `PW_MAX_TABS`             | `20`        | Hard cap on tabs per session                                                                               |
+| `PW_MAX_CAPTURE`          | `1000`      | Max console/network entries retained per session                                                           |
+| `PW_IDLE_TIMEOUT_MS`      | `0` (off)   | Evict a session after this long with no use                                                                |
+| `PW_OUTPUT_DIR`           | `./output`  | Directory screenshots are written to (paths confined to it)                                                |
+| `PW_UPLOAD_DIR`           | unset (any) | Confine `browser_file_upload` paths to this directory                                                      |
+| `PW_ALLOWED_ORIGINS`      | unset (any) | Comma-separated origin allowlist for navigation                                                            |
+| `PW_ALLOW_FILE_URLS`      | `false`     | Allow `file:`/`data:` navigation                                                                           |
+| `PW_ACTION_TIMEOUT_MS`    | `15000`     | Per-action timeout for element interactions                                                                |
+| `PW_VIEWPORT`             | `1440x900`  | Default session viewport: `WIDTHxHEIGHT`, or `none` for no emulation (see below)                           |
+| `PW_EXECUTABLE_PATH`      | unset       | Use a specific Chromium build                                                                              |
+| `PW_PROXY_URL`            | unset       | Route browser traffic through this proxy (`http`/`https`/`socks5` URL)                                     |
+| `PW_PROXY_USERNAME`       | unset       | Proxy auth username (requires `PW_PROXY_URL`)                                                              |
+| `PW_PROXY_PASSWORD`       | unset       | Proxy auth password (requires `PW_PROXY_URL`; never logged)                                                |
+| `PW_TRANSPORT`            | `stdio`     | `http` to serve over Streamable HTTP                                                                       |
+| `PW_HOST`                 | `127.0.0.1` | Host to bind in `http` mode                                                                                |
+| `PW_PORT`                 | `3000`      | Port to bind in `http` mode                                                                                |
+| `PW_ALLOWED_HOSTS`        | unset       | Extra `Host` values accepted in `http` mode (see below)                                                    |
+| `PW_CACHE_DIR`            | unset (off) | Directory of the response cache sessions can opt into (see below)                                          |
+| `PW_CACHE_MAX_MB`         | `1024`      | Cap on the cached bodies' total size; least recently used entries are evicted                              |
+| `PW_CACHE_STRICT_DOMAINS` | unset       | Comma-separated domains (and their subdomains) whose `no-store` and cookie-setting responses aren't cached |
 
 `PW_VIEWPORT=none` turns off viewport emulation, so pages see the real browser window and screen.
 Use it for headful runs (e.g. under Xvfb) where an emulated viewport would report a window larger

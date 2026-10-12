@@ -23,7 +23,9 @@ export async function start(
   const responseCache =
     config.cache === undefined
       ? undefined
-      : await ResponseCache.open(config.cache.dir, config.cache.maxBytes);
+      : await ResponseCache.open(config.cache.dir, config.cache.maxBytes, {
+          strictDomains: config.cache.strictDomains,
+        });
 
   const transport =
     config.transport.mode === "http"

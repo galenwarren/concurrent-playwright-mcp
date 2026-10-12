@@ -189,7 +189,11 @@ describe("loadConfig", () => {
 
     it("resolves the dir and defaults the size to 1 GiB", () => {
       const config = loadConfig({ PW_CACHE_DIR: "cache" });
-      expect(config.cache).toEqual({ dir: path.resolve("cache"), maxBytes: 1024 * 1024 * 1024 });
+      expect(config.cache).toEqual({
+        dir: path.resolve("cache"),
+        maxBytes: 1024 * 1024 * 1024,
+        strictDomains: [],
+      });
       expect(describeConfig(config)).toContain(`cache=${path.resolve("cache")}:1024MB`);
     });
 
@@ -203,6 +207,29 @@ describe("loadConfig", () => {
       const warn = muteWarnings();
       expect(loadConfig({ PW_CACHE_MAX_MB: "64" }).cache).toBeUndefined();
       expect(warn).toHaveBeenCalled();
+    });
+
+    it("has no strict domains when PW_CACHE_STRICT_DOMAINS is unset or empty", () => {
+      expect(loadConfig({ PW_CACHE_DIR: "c" }).cache?.strictDomains).toEqual([]);
+      expect(
+        loadConfig({ PW_CACHE_DIR: "c", PW_CACHE_STRICT_DOMAINS: " , " }).cache?.strictDomains,
+      ).toEqual([]);
+      expect(describeConfig(loadConfig({ PW_CACHE_DIR: "c" }))).toContain("cacheStrict=(none)");
+    });
+
+    it("parses and normalizes the strict domains", () => {
+      const config = loadConfig({
+        PW_CACHE_DIR: "c",
+        PW_CACHE_STRICT_DOMAINS: " Example.COM, .shop.test ,bank.test",
+      });
+      expect(config.cache?.strictDomains).toEqual(["example.com", "shop.test", "bank.test"]);
+      expect(describeConfig(config)).toContain("cacheStrict=example.com,shop.test,bank.test");
+    });
+
+    it("warns about strict domains without a dir", () => {
+      const warn = muteWarnings();
+      expect(loadConfig({ PW_CACHE_STRICT_DOMAINS: "example.com" }).cache).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("PW_CACHE_STRICT_DOMAINS"));
     });
   });
 });

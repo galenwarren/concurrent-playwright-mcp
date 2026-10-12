@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 - Response cache: with `PW_CACHE_DIR` (and `PW_CACHE_MAX_MB`) set, `browser_create_session` takes
   `cacheTtlSeconds`, serving the session's pages through a disk cache shared by every session, via
   CDP `Fetch` interception per page. New error code `RESPONSE_CACHE_UNAVAILABLE`.
+- Response cache rules relaxed: `Cache-Control: private` never blocks caching, and `no-store` or
+  `Set-Cookie` don't either, except on the domains (and their subdomains) listed in the new
+  `PW_CACHE_STRICT_DOMAINS`. Stored copies still drop `Set-Cookie`, so a hit never sets cookies.
 
 ## [0.1.0] — Unreleased
 

@@ -63,8 +63,9 @@ export {
   attachResponseCache,
   isCacheableRequest,
   isCacheableResponse,
+  matchesDomain,
 } from "./response-cache";
-export type { CachedResponse, HeaderEntry } from "./response-cache";
+export type { CachedResponse, HeaderEntry, ResponseCacheOptions } from "./response-cache";
 
 export { loadConfig, describeConfig, DEFAULT_SECURITY, DEFAULT_CACHE_MAX_MB } from "./config";
 export type {

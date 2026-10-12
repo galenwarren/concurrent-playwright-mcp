@@ -26,6 +26,14 @@ interface StoredMeta {
   headers: HeaderEntry[];
 }
 
+/** Server-wide settings for a {@link ResponseCache}. */
+export interface ResponseCacheOptions {
+  /** Domains held to the strict rules, normalized (lowercase, no leading dot). Default: none. */
+  strictDomains?: readonly string[];
+  /** Clock, injectable for deterministic tests. Defaults to Date.now. */
+  now?: () => number;
+}
+
 interface IndexEntry {
   storedAt: number;
   size: number;
@@ -62,8 +70,8 @@ function headerTokens(headers: readonly HeaderEntry[], name: string): string[] {
 
 /**
  * Whether a request may be answered from (or stored in) the cache: GETs that carry no
- * credentials of their own and ask for the whole resource. Cookies don't count: the cache is
- * for responses that don't depend on them, which {@link isCacheableResponse} checks.
+ * credentials of their own and ask for the whole resource. Cookies don't count: whether a
+ * response depends on them is {@link isCacheableResponse}'s call.
  */
 export function isCacheableRequest(method: string, headers: Record<string, string>): boolean {
   if (method !== "GET") {
@@ -74,20 +82,38 @@ export function isCacheableRequest(method: string, headers: Record<string, strin
 }
 
 /**
- * Whether a response may be stored: a 200 that sets no cookies, isn't `no-store` or `private`,
- * and doesn't vary by credentials. Freshness directives (`max-age`, `no-cache`, ...) are
- * deliberately ignored: how long an entry is served for is the session's cache TTL.
+ * Whether a response may be stored: a 200 that doesn't vary by credentials. Under the `strict`
+ * rules it must also set no cookies and not be `no-store`. `private` never blocks it: every
+ * session shares one browser profile and one user, and the cache isn't shared beyond them.
+ * Freshness directives (`max-age`, `no-cache`, ...) are deliberately ignored: how long an entry
+ * is served for is the session's cache TTL.
  */
-export function isCacheableResponse(status: number, headers: readonly HeaderEntry[]): boolean {
-  if (status !== 200 || headerValue(headers, "set-cookie") !== undefined) {
+export function isCacheableResponse(
+  status: number,
+  headers: readonly HeaderEntry[],
+  { strict = false }: { strict?: boolean } = {},
+): boolean {
+  if (status !== 200) {
     return false;
   }
-  const cacheControl = headerTokens(headers, "cache-control");
-  if (cacheControl.includes("no-store") || cacheControl.includes("private")) {
+  if (
+    strict &&
+    (headerValue(headers, "set-cookie") !== undefined ||
+      headerTokens(headers, "cache-control").includes("no-store"))
+  ) {
     return false;
   }
   const vary = headerTokens(headers, "vary");
   return !vary.includes("*") && !vary.includes("cookie") && !vary.includes("authorization");
+}
+
+/**
+ * Whether `hostname` is one of `domains` or a subdomain of one. Domains are expected normalized
+ * (lowercase, no leading dot); the hostname is lowercased here.
+ */
+export function matchesDomain(hostname: string, domains: readonly string[]): boolean {
+  const host = hostname.toLowerCase();
+  return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
 /** A response's headers as they're replayed: without encoding/length/hop-by-hop/cookie ones. */
@@ -105,32 +131,37 @@ export function replayHeaders(headers: readonly HeaderEntry[]): HeaderEntry[] {
  * are evicted past `maxBytes` of bodies, and no entry may take more than a tenth of it. Entries
  * survive restarts: the index is rebuilt from the directory on {@link ResponseCache.open}.
  *
+ * Responses from the `strictDomains` (and their subdomains) are stored only under the strict
+ * rules of {@link isCacheableResponse}.
+ *
  * Writes (and the index updates they make) run one at a time, so concurrent stores of the same
  * URL can't leave the size accounting wrong.
  */
 export class ResponseCache {
   readonly #dir: string;
   readonly #maxBytes: number;
+  readonly #strictDomains: readonly string[];
   readonly #now: () => number;
   /** Entries by key, least recently used first (a hit moves its entry to the end). */
   readonly #index = new Map<string, IndexEntry>();
   #totalBytes = 0;
   #writes: Promise<void> = Promise.resolve();
 
-  private constructor(dir: string, maxBytes: number, now: () => number) {
+  private constructor(dir: string, maxBytes: number, options: ResponseCacheOptions) {
     this.#dir = dir;
     this.#maxBytes = maxBytes;
-    this.#now = now;
+    this.#strictDomains = options.strictDomains ?? [];
+    this.#now = options.now ?? Date.now;
   }
 
   /** Open (creating if needed) the cache in `dir`, indexing the entries already there. */
   static async open(
     dir: string,
     maxBytes: number,
-    now: () => number = Date.now,
+    options: ResponseCacheOptions = {},
   ): Promise<ResponseCache> {
     await mkdir(dir, { recursive: true });
-    const cache = new ResponseCache(dir, maxBytes, now);
+    const cache = new ResponseCache(dir, maxBytes, options);
     await cache.#load();
     return cache;
   }
@@ -138,6 +169,21 @@ export class ResponseCache {
   /** The largest body an entry may have. */
   get maxEntryBytes(): number {
     return Math.floor(this.#maxBytes / 10);
+  }
+
+  /**
+   * Whether the response to a request for `url` may be stored: under the strict rules if its
+   * host is in (or under) a strict domain, the relaxed ones otherwise.
+   */
+  isCacheable(url: string, status: number, headers: readonly HeaderEntry[]): boolean {
+    let strict: boolean;
+    try {
+      strict = matchesDomain(new URL(url).hostname, this.#strictDomains);
+    } catch {
+      // not a URL we can place: hold it to the strict rules
+      strict = true;
+    }
+    return isCacheableResponse(status, headers, { strict });
   }
 
   /** Total bytes of the bodies cached. */
@@ -337,7 +383,7 @@ export async function handlePausedRequest(
   // skip a body that's declared too big before fetching it over CDP
   const length = Number(headerValue(headers, "content-length"));
   const tooBig = Number.isFinite(length) && length > cache.maxEntryBytes;
-  if (status !== undefined && !tooBig && isCacheableResponse(status, headers)) {
+  if (status !== undefined && !tooBig && cache.isCacheable(request.url, status, headers)) {
     try {
       const body = await client.getResponseBody(requestId);
       await cache.put(request.url, { status, headers: replayHeaders(headers), body });

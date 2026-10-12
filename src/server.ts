@@ -148,7 +148,7 @@ export function createServer(
           .describe(
             "Serve the session's pages through the server's response cache: answer requests " +
               "with cached responses up to this many seconds old, and cache cacheable responses " +
-              "(GET 200s without cookies). Omit for no caching. Requires a server cache.",
+              "(GET 200s that don't vary by cookie or credentials). Omit for no caching. Requires a server cache.",
           ),
       },
     },
