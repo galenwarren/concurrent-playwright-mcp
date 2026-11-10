@@ -48,7 +48,15 @@ export interface TransportConfig {
   port: number;
   /** Extra Host header values accepted in http mode (DNS-rebinding allowlist). */
   allowedHosts?: string[];
+  /**
+   * How http mode scopes browser sessions: `per-connection` gives each MCP connection its own
+   * session namespace, closed with the connection; `shared` keeps one namespace for the whole
+   * server, reachable from any connection, and serves MCP statelessly. Unset: `per-connection`.
+   */
+  httpSessions?: HttpSessionsMode;
 }
+
+export type HttpSessionsMode = "per-connection" | "shared";
 
 /** The response cache sessions can opt into (`cacheTtlSeconds` on create). */
 export interface CacheConfig {
@@ -128,6 +136,19 @@ function parseTransportMode(env: Env): "stdio" | "http" {
   }
   warn(`PW_TRANSPORT='${value}' is not 'stdio' or 'http'; using stdio.`);
   return "stdio";
+}
+
+function parseHttpSessions(env: Env): HttpSessionsMode {
+  const value = env.PW_HTTP_SESSIONS;
+  if (value === undefined) {
+    return "per-connection";
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "per-connection" || normalized === "shared") {
+    return normalized;
+  }
+  warn(`PW_HTTP_SESSIONS='${value}' is not 'per-connection' or 'shared'; using per-connection.`);
+  return "per-connection";
 }
 
 /** Parse `WIDTHxHEIGHT` (positive integers) or `none` (no viewport emulation). */
@@ -236,6 +257,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     mode: parseTransportMode(env),
     host: host !== undefined && host !== "" ? host : "127.0.0.1",
     port: envInt(env, "PW_PORT", 3000, 1),
+    httpSessions: parseHttpSessions(env),
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
   };
 
@@ -275,6 +297,9 @@ export function describeConfig(config: AppConfig): string {
     transport.mode === "http" ? `http://${transport.host}:${String(transport.port)}` : "stdio";
   return [
     `transport=${where}`,
+    ...(transport.mode === "http"
+      ? [`httpSessions=${transport.httpSessions ?? "per-connection"}`]
+      : []),
     `headless=${String(launch.headless ?? true)}`,
     // Server only — credentials are never logged.
     `proxy=${launch.proxy?.server ?? "(none)"}${launch.proxy?.username !== undefined || launch.proxy?.password !== undefined ? " (auth)" : ""}`,

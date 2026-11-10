@@ -56,7 +56,7 @@ src/
   config.ts              env parsing/validation into a typed AppConfig
   start.ts               library entrypoint: output dir → pick transport → closable handle
   transport/stdio.ts     run over stdio
-  transport/http.ts      run Streamable HTTP (manager per client, shared browser)
+  transport/http.ts      run Streamable HTTP (manager per client, or one shared: PW_HTTP_SESSIONS)
   server.ts              MCP edge: Zod validation + defaults, ref targeting, error map
   policy/url-policy.ts   pure URL policy (allowlist, file:/data: blocking)
   policy/path-policy.ts  pure filesystem path confinement

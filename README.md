@@ -123,6 +123,33 @@ Most clients accept an HTTP MCP URL directly; e.g.:
 }
 ```
 
+#### Session scope: `PW_HTTP_SESSIONS`
+
+By default (`PW_HTTP_SESSIONS=per-connection`) the isolation above is tied to the MCP connection:
+each connection (each `initialize`, keyed by `Mcp-Session-Id`) gets its own session namespace, and
+closing the connection closes every browser session it created. That breaks behind an MCP gateway
+that opens a new upstream connection per tool call or per client (a session created on one call is
+`SESSION_NOT_FOUND` on the next), and a gateway that re-dials its connection loses every open
+browser session mid-task.
+
+`PW_HTTP_SESSIONS=shared` keeps **one** session namespace for the whole server, as stdio does.
+MCP is served statelessly: every POST is handled on its own, with no `Mcp-Session-Id`, so a browser
+session created over one connection can be used and closed over any other, and it outlives the
+connection that created it. It ends only on `browser_close_session`, idle eviction
+(`PW_IDLE_TIMEOUT_MS`) or server shutdown. GET and DELETE answer `405`; the per-connection cap
+(100 live connections) doesn't apply, while `PW_MAX_SESSIONS` still bounds browser sessions.
+
+**Set `PW_IDLE_TIMEOUT_MS` with `shared`.** No connection close cleans up after a client, so a
+session the agent never closes (it crashed, lost its id, or forgot) holds its browser context, and a
+slot under `PW_MAX_SESSIONS`, until the server restarts. With the default `PW_IDLE_TIMEOUT_MS=0`
+those sessions pile up until `browser_create_session` fails with `SESSION_LIMIT`. Pick a timeout
+longer than the longest pause between an agent's calls, e.g. `PW_IDLE_TIMEOUT_MS=600000` (10 min);
+idle sessions are swept every 30 s.
+
+> **`shared` gives up isolation between MCP clients.** Any client that can reach the server can
+> list, drive and close any session by its id. It is meant for a single trusted client (e.g. one
+> agent behind a gateway) on a loopback or private bind.
+
 > **HTTP mode has no built-in authentication.** It binds `127.0.0.1` by default and rejects
 > mismatched `Host` headers (DNS-rebinding protection is on), so a local web page can't drive it.
 > To serve real remote clients, set `PW_HOST` and add the externally-visible host to
@@ -297,30 +324,31 @@ integrators. Optional params are marked `?`. Every tool takes `sessionId` except
 Invalid values (e.g. a negative `PW_MAX_SESSIONS`) are rejected with a warning on stderr and the
 default is used; the effective config is logged to stderr at startup.
 
-| Var                       | Default     | Meaning                                                                                                    |
-| ------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
-| `PW_HEADLESS`             | `true`      | `false` to show browser windows                                                                            |
-| `PW_MAX_SESSIONS`         | `50`        | Hard cap on live sessions                                                                                  |
-| `PW_MAX_TABS`             | `20`        | Hard cap on tabs per session                                                                               |
-| `PW_MAX_CAPTURE`          | `1000`      | Max console/network entries retained per session                                                           |
-| `PW_IDLE_TIMEOUT_MS`      | `0` (off)   | Evict a session after this long with no use                                                                |
-| `PW_OUTPUT_DIR`           | `./output`  | Directory screenshots are written to (paths confined to it)                                                |
-| `PW_UPLOAD_DIR`           | unset (any) | Confine `browser_file_upload` paths to this directory                                                      |
-| `PW_ALLOWED_ORIGINS`      | unset (any) | Comma-separated origin allowlist for navigation                                                            |
-| `PW_ALLOW_FILE_URLS`      | `false`     | Allow `file:`/`data:` navigation                                                                           |
-| `PW_ACTION_TIMEOUT_MS`    | `15000`     | Per-action timeout for element interactions                                                                |
-| `PW_VIEWPORT`             | `1440x900`  | Default session viewport: `WIDTHxHEIGHT`, or `none` for no emulation (see below)                           |
-| `PW_EXECUTABLE_PATH`      | unset       | Use a specific Chromium build                                                                              |
-| `PW_PROXY_URL`            | unset       | Route browser traffic through this proxy (`http`/`https`/`socks5` URL)                                     |
-| `PW_PROXY_USERNAME`       | unset       | Proxy auth username (requires `PW_PROXY_URL`)                                                              |
-| `PW_PROXY_PASSWORD`       | unset       | Proxy auth password (requires `PW_PROXY_URL`; never logged)                                                |
-| `PW_TRANSPORT`            | `stdio`     | `http` to serve over Streamable HTTP                                                                       |
-| `PW_HOST`                 | `127.0.0.1` | Host to bind in `http` mode                                                                                |
-| `PW_PORT`                 | `3000`      | Port to bind in `http` mode                                                                                |
-| `PW_ALLOWED_HOSTS`        | unset       | Extra `Host` values accepted in `http` mode (see below)                                                    |
-| `PW_CACHE_DIR`            | unset (off) | Directory of the response cache sessions can opt into (see below)                                          |
-| `PW_CACHE_MAX_MB`         | `1024`      | Cap on the cached bodies' total size; least recently used entries are evicted                              |
-| `PW_CACHE_STRICT_DOMAINS` | unset       | Comma-separated domains (and their subdomains) whose `no-store` and cookie-setting responses aren't cached |
+| Var                       | Default          | Meaning                                                                                                    |
+| ------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `PW_HEADLESS`             | `true`           | `false` to show browser windows                                                                            |
+| `PW_MAX_SESSIONS`         | `50`             | Hard cap on live sessions                                                                                  |
+| `PW_MAX_TABS`             | `20`             | Hard cap on tabs per session                                                                               |
+| `PW_MAX_CAPTURE`          | `1000`           | Max console/network entries retained per session                                                           |
+| `PW_IDLE_TIMEOUT_MS`      | `0` (off)        | Evict a session after this long with no use; set it with `PW_HTTP_SESSIONS=shared`                         |
+| `PW_OUTPUT_DIR`           | `./output`       | Directory screenshots are written to (paths confined to it)                                                |
+| `PW_UPLOAD_DIR`           | unset (any)      | Confine `browser_file_upload` paths to this directory                                                      |
+| `PW_ALLOWED_ORIGINS`      | unset (any)      | Comma-separated origin allowlist for navigation                                                            |
+| `PW_ALLOW_FILE_URLS`      | `false`          | Allow `file:`/`data:` navigation                                                                           |
+| `PW_ACTION_TIMEOUT_MS`    | `15000`          | Per-action timeout for element interactions                                                                |
+| `PW_VIEWPORT`             | `1440x900`       | Default session viewport: `WIDTHxHEIGHT`, or `none` for no emulation (see below)                           |
+| `PW_EXECUTABLE_PATH`      | unset            | Use a specific Chromium build                                                                              |
+| `PW_PROXY_URL`            | unset            | Route browser traffic through this proxy (`http`/`https`/`socks5` URL)                                     |
+| `PW_PROXY_USERNAME`       | unset            | Proxy auth username (requires `PW_PROXY_URL`)                                                              |
+| `PW_PROXY_PASSWORD`       | unset            | Proxy auth password (requires `PW_PROXY_URL`; never logged)                                                |
+| `PW_TRANSPORT`            | `stdio`          | `http` to serve over Streamable HTTP                                                                       |
+| `PW_HOST`                 | `127.0.0.1`      | Host to bind in `http` mode                                                                                |
+| `PW_PORT`                 | `3000`           | Port to bind in `http` mode                                                                                |
+| `PW_ALLOWED_HOSTS`        | unset            | Extra `Host` values accepted in `http` mode (see below)                                                    |
+| `PW_HTTP_SESSIONS`        | `per-connection` | `shared`: one session namespace for all `http` clients, served statelessly (see "Over HTTP")               |
+| `PW_CACHE_DIR`            | unset (off)      | Directory of the response cache sessions can opt into (see below)                                          |
+| `PW_CACHE_MAX_MB`         | `1024`           | Cap on the cached bodies' total size; least recently used entries are evicted                              |
+| `PW_CACHE_STRICT_DOMAINS` | unset            | Comma-separated domains (and their subdomains) whose `no-store` and cookie-setting responses aren't cached |
 
 `PW_VIEWPORT=none` turns off viewport emulation, so pages see the real browser window and screen.
 Use it for headful runs (e.g. under Xvfb) where an emulated viewport would report a window larger
@@ -347,7 +375,8 @@ agent into calling these tools with attacker-chosen arguments). With that in min
   is a privileged capability; the navigation allowlist is the most effective containment.
 - **HTTP mode** binds `127.0.0.1` by default, enables DNS-rebinding protection (rejects unexpected
   `Host` headers), caps request body size and concurrent sessions, and gives each client an isolated
-  session namespace. It has **no authentication** — see the warning under "Over HTTP" before exposing
+  session namespace (unless `PW_HTTP_SESSIONS=shared`, which drops that isolation). It has **no
+  authentication** — see the warning under "Over HTTP" before exposing
   it beyond localhost.
 
 Errors are reported in-band (`isError`) with a stable `code` prefix (e.g. `NAVIGATION_BLOCKED`,

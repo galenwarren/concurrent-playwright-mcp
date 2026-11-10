@@ -71,6 +71,7 @@ export { loadConfig, describeConfig, DEFAULT_SECURITY, DEFAULT_CACHE_MAX_MB } fr
 export type {
   AppConfig,
   CacheConfig,
+  HttpSessionsMode,
   ManagerConfig,
   TransportConfig,
   SecurityConfig,

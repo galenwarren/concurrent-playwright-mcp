@@ -28,7 +28,12 @@ describe("loadConfig", () => {
     expect(config.security.allowedOrigins).toBeUndefined();
     expect(config.security.uploadDir).toBeUndefined();
     expect(config.security.outputDir).toBe(path.resolve("output"));
-    expect(config.transport).toEqual({ mode: "stdio", host: "127.0.0.1", port: 3000 });
+    expect(config.transport).toEqual({
+      mode: "stdio",
+      host: "127.0.0.1",
+      port: 3000,
+      httpSessions: "per-connection",
+    });
   });
 
   it("parses the http transport vars", () => {
@@ -43,9 +48,41 @@ describe("loadConfig", () => {
       mode: "http",
       host: "0.0.0.0",
       port: 8080,
+      httpSessions: "per-connection",
       allowedHosts: ["example.com:8080", "app.internal:8080"],
     });
     expect(config.manager.actionTimeoutMs).toBe(5000);
+  });
+
+  describe("PW_HTTP_SESSIONS", () => {
+    it("defaults to per-connection", () => {
+      expect(loadConfig({}).transport.httpSessions).toBe("per-connection");
+    });
+
+    it("parses per-connection and shared, case- and space-insensitively", () => {
+      expect(loadConfig({ PW_HTTP_SESSIONS: "per-connection" }).transport.httpSessions).toBe(
+        "per-connection",
+      );
+      expect(loadConfig({ PW_HTTP_SESSIONS: " Shared " }).transport.httpSessions).toBe("shared");
+    });
+
+    it("rejects an unknown value with a warning and keeps per-connection", () => {
+      const warn = muteWarnings();
+      expect(loadConfig({ PW_HTTP_SESSIONS: "shard" }).transport.httpSessions).toBe(
+        "per-connection",
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("PW_HTTP_SESSIONS='shard'"));
+    });
+
+    it("is described in http mode", () => {
+      expect(
+        describeConfig(loadConfig({ PW_TRANSPORT: "http", PW_HTTP_SESSIONS: "shared" })),
+      ).toContain("httpSessions=shared");
+      expect(describeConfig(loadConfig({ PW_TRANSPORT: "http" }))).toContain(
+        "httpSessions=per-connection",
+      );
+      expect(describeConfig(loadConfig({}))).not.toContain("httpSessions=");
+    });
   });
 
   it("warns on an unrecognized transport and falls back to stdio", () => {

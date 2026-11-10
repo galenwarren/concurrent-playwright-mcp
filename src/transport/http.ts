@@ -15,7 +15,7 @@ import type { RunningTransport } from "./stdio";
 
 /** Cap a single request body (MCP messages are small; this only bounds abuse). */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-/** Backstop against unbounded session/manager accumulation from an init flood. */
+/** Backstop against unbounded session/manager accumulation from an init flood (per-connection). */
 const MAX_CONNECTIONS = 100;
 
 interface Connection {
@@ -72,25 +72,57 @@ function allowedHostsFor(config: AppConfig): string[] {
   return [...hosts];
 }
 
-/**
- * Run the MCP server over Streamable HTTP. Each MCP client connection gets its
- * OWN {@link SessionManager} (so browser-session namespaces are isolated per
- * client), all sharing one {@link BrowserProvider} (one Chromium process).
- */
-export async function runHttp(
+/** How one sessions mode answers requests, and what it tears down on close. */
+interface HttpHandler {
+  handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Read the POST body, answering 413/400 itself and returning `null` when it did. */
+async function readPostBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<{ body: unknown } | null> {
+  try {
+    return { body: await readJsonBody(req) };
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      sendError(res, 413, "Request body too large.");
+    } else {
+      sendError(res, 400, "Invalid JSON body.", -32700);
+    }
+    return null;
+  }
+}
+
+function newManager(
   config: AppConfig,
   provider: BrowserProvider,
-  responseCache?: ResponseCache,
-): Promise<RunningTransport> {
+  responseCache: ResponseCache | undefined,
+): SessionManager {
+  const manager = new SessionManager(provider, {
+    ...config.manager,
+    ...(responseCache !== undefined ? { responseCache } : {}),
+  });
+  manager.startIdleSweeper();
+  return manager;
+}
+
+/**
+ * `per-connection` mode: each MCP client connection (each `initialize`, keyed by
+ * `Mcp-Session-Id`) gets its OWN {@link SessionManager}, so browser-session
+ * namespaces are isolated per client, and closing the connection closes its sessions.
+ */
+function perConnectionHandler(
+  config: AppConfig,
+  provider: BrowserProvider,
+  responseCache: ResponseCache | undefined,
+  allowedHosts: string[],
+): HttpHandler {
   const connections = new Map<string, Connection>();
-  const allowedHosts = allowedHostsFor(config);
 
   function open(): Connection {
-    const manager = new SessionManager(provider, {
-      ...config.manager,
-      ...(responseCache !== undefined ? { responseCache } : {}),
-    });
-    manager.startIdleSweeper();
+    const manager = newManager(config, provider, responseCache);
     const server = createServer(manager, config.security);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
@@ -113,17 +145,11 @@ export async function runHttp(
   }
 
   async function handlePost(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    let body: unknown;
-    try {
-      body = await readJsonBody(req);
-    } catch (error) {
-      if (error instanceof BodyTooLargeError) {
-        sendError(res, 413, "Request body too large.");
-      } else {
-        sendError(res, 400, "Invalid JSON body.", -32700);
-      }
+    const parsed = await readPostBody(req, res);
+    if (parsed === null) {
       return;
     }
+    const { body } = parsed;
 
     const sessionId = req.headers["mcp-session-id"];
     const existing = typeof sessionId === "string" ? connections.get(sessionId) : undefined;
@@ -154,23 +180,101 @@ export async function runHttp(
     sendError(res, 400, "No valid session: send an initialize request first.");
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method === "POST") {
-      await handlePost(req, res);
+  return {
+    async handle(req, res) {
+      if (req.method === "POST") {
+        await handlePost(req, res);
+        return;
+      }
+      // GET (SSE stream) and DELETE (session teardown) require an existing session.
+      const sessionId = req.headers["mcp-session-id"];
+      const existing = typeof sessionId === "string" ? connections.get(sessionId) : undefined;
+      if (existing !== undefined) {
+        await existing.transport.handleRequest(req, res);
+        return;
+      }
+      sendError(res, 400, "Unknown or missing Mcp-Session-Id.");
+    },
+    async close() {
+      for (const connection of connections.values()) {
+        await connection.transport.close();
+        await connection.manager.closeAll();
+      }
+      connections.clear();
+    },
+  };
+}
+
+/**
+ * `shared` mode: ONE {@link SessionManager} for the whole server, so a browser
+ * session created over one MCP connection is usable from any other, and outlives
+ * the connection. MCP is served statelessly (the SDK's stateless Streamable HTTP
+ * pattern): every POST gets a fresh transport + server over the shared manager.
+ */
+function sharedHandler(
+  config: AppConfig,
+  provider: BrowserProvider,
+  responseCache: ResponseCache | undefined,
+  allowedHosts: string[],
+): HttpHandler {
+  const manager = newManager(config, provider, responseCache);
+
+  async function handlePost(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const parsed = await readPostBody(req, res);
+    if (parsed === null) {
       return;
     }
-    // GET (SSE stream) and DELETE (session teardown) require an existing session.
-    const sessionId = req.headers["mcp-session-id"];
-    const existing = typeof sessionId === "string" ? connections.get(sessionId) : undefined;
-    if (existing !== undefined) {
-      await existing.transport.handleRequest(req, res);
-      return;
-    }
-    sendError(res, 400, "Unknown or missing Mcp-Session-Id.");
+    const server = createServer(manager, config.security);
+    const transport = new StreamableHTTPServerTransport({
+      // No `sessionIdGenerator` → stateless (the SDK's `sessionIdGenerator: undefined`; the key
+      // is omitted rather than set to undefined under exactOptionalPropertyTypes).
+      // Reject mismatched Host headers so a malicious web page cannot drive this
+      // server via DNS rebinding to the bound (loopback) address.
+      enableDnsRebindingProtection: true,
+      allowedHosts,
+    });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    // Bridge the SDK transport's optional-onclose typing under exactOptionalPropertyTypes.
+    await server.connect(transport as unknown as Parameters<typeof server.connect>[0]);
+    await transport.handleRequest(req, res, parsed.body);
   }
 
+  return {
+    async handle(req, res) {
+      if (req.method === "POST") {
+        await handlePost(req, res);
+        return;
+      }
+      // Stateless: no standalone SSE stream (GET) and no MCP session to tear down (DELETE).
+      res.setHeader("allow", "POST");
+      sendError(res, 405, "Method not allowed.");
+    },
+    close: () => manager.closeAll(),
+  };
+}
+
+/**
+ * Run the MCP server over Streamable HTTP, all clients sharing one
+ * {@link BrowserProvider} (one Chromium process). How browser sessions are scoped
+ * to MCP connections is set by `config.transport.httpSessions`: see
+ * {@link perConnectionHandler} (the default) and {@link sharedHandler}.
+ */
+export async function runHttp(
+  config: AppConfig,
+  provider: BrowserProvider,
+  responseCache?: ResponseCache,
+): Promise<RunningTransport> {
+  const allowedHosts = allowedHostsFor(config);
+  const handler =
+    config.transport.httpSessions === "shared"
+      ? sharedHandler(config, provider, responseCache, allowedHosts)
+      : perConnectionHandler(config, provider, responseCache, allowedHosts);
+
   const http = createHttpServer((req, res) => {
-    handle(req, res).catch((error: unknown) => {
+    handler.handle(req, res).catch((error: unknown) => {
       if (!res.headersSent) {
         sendError(res, 500, error instanceof Error ? error.message : "Internal error");
       }
@@ -190,11 +294,7 @@ export async function runHttp(
 
   return {
     async close() {
-      for (const connection of connections.values()) {
-        await connection.transport.close();
-        await connection.manager.closeAll();
-      }
-      connections.clear();
+      await handler.close();
       await new Promise<void>((resolve, reject) => {
         http.close((error) => {
           if (error) {
