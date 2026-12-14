@@ -298,7 +298,7 @@ integrators. Optional params are marked `?`. Every tool takes `sessionId` except
 | `browser_navigate_back`    | —                                                  | confirmation                       |
 | `browser_snapshot`         | —                                                  | accessibility YAML with `ref`s     |
 | `browser_screenshot`       | `fullPage?`, `path?`                               | PNG image (+ saved file if `path`) |
-| `browser_evaluate`         | `script`                                           | JSON-serialized result             |
+| `browser_evaluate`         | `script` (expression or function, called)          | JSON-serialized result             |
 | `browser_wait_for`         | `selector`, `state?`, `timeout?`                   | confirmation                       |
 | `browser_press_key`        | `key`                                              | confirmation                       |
 | `browser_resize`           | `width`, `height`                                  | confirmation                       |

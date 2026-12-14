@@ -460,7 +460,10 @@ export function createServer(
     "browser_evaluate",
     {
       title: "Evaluate JavaScript",
-      description: "Run a JavaScript expression in the page and return the JSON-serialized result.",
+      description:
+        "Run JavaScript in the page and return the JSON-serialized result. The script is an expression " +
+        "(`document.title`) or a function (`() => …`, `async () => { … }`); a function is called with " +
+        "no arguments and its result (awaited) is returned.",
       inputSchema: { sessionId: SESSION, script: z.string() },
     },
     async ({ sessionId, script }) => {

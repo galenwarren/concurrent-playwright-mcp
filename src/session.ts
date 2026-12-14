@@ -1,5 +1,6 @@
 import type { BrowserContext, Locator, Page } from "playwright";
 import { ElementRefError, TabLimitError, TabOutOfRangeError } from "./errors";
+import { evaluationScript } from "./evaluation";
 
 /** A console message captured from a page within a session. */
 export interface ConsoleMessage {
@@ -348,8 +349,12 @@ export class BrowserSession {
     return (await this.page()).locator("body").ariaSnapshot({ mode: "ai" });
   }
 
+  /**
+   * Evaluate a script in the active page. A script that is a function is called
+   * with no arguments and its result awaited (see {@link evaluationScript}).
+   */
   async evaluate(script: string): Promise<unknown> {
-    return (await this.page()).evaluate(script);
+    return (await this.page()).evaluate(evaluationScript(script));
   }
 
   async waitFor(selector: string, state: WaitForState, timeoutMs: number): Promise<void> {

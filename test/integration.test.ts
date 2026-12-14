@@ -112,6 +112,24 @@ describe.skipIf(!enabled)("real-browser session isolation", () => {
     expect(await session.evaluate("window.__clicked === true")).toBe(true);
   });
 
+  it("calls a script written as a function and returns its result", async () => {
+    newManager();
+    const session = await manager.createSession("fn");
+    await session.navigate(baseUrl);
+
+    expect(await session.evaluate("() => 1 + 1")).toBe(2);
+    expect(await session.evaluate("async () => document.title")).toBe("iso");
+    expect(
+      await session.evaluate(
+        "async () => {\n  const r = await fetch(location.href);\n  return r.status;\n}",
+      ),
+    ).toBe(200);
+    // Expressions, IIFEs and statements work as they always did.
+    expect(await session.evaluate("document.title")).toBe("iso");
+    expect(await session.evaluate("(async () => document.title)()")).toBe("iso");
+    expect(await session.evaluate("const t = document.title; t")).toBe("iso");
+  });
+
   it("returns screenshot bytes as a PNG", async () => {
     newManager();
     const session = await manager.createSession("shot");

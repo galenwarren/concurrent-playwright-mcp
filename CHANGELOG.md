@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format follows
   `Set-Cookie` don't either, except on the domains (and their subdomains) listed in the new
   `PW_CACHE_STRICT_DOMAINS`. Stored copies still drop `Set-Cookie`, so a hit never sets cookies.
 
+### Fixed
+
+- `browser_evaluate` calls a script written as a function (`() => …`, `async () => { … }`) with no
+  arguments and returns its awaited result; before, the function came back uncalled, as
+  `"undefined"`. Expressions, IIFEs and statement lists run as before.
+
 ## [0.1.0] — Unreleased
 
 Initial public release.
